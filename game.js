@@ -1,4 +1,4 @@
-// Sunroot v0.1.0 — game shell (Canvas 2D rendering, screens, feel).
+// Sunroot v0.2.0 — game shell (Canvas 2D rendering, screens, feel).
 // Pure sim lives in physics.js; this file owns presentation + input.
 import {
   VERSION, LEVELS, TOTAL_PLOTS, CROPS, CROP_ORDER, levelById,

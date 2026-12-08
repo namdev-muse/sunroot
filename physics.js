@@ -1,4 +1,4 @@
-// Sunroot v0.1.0 — pure simulation core (no DOM, no Canvas).
+// Sunroot v0.2.0 — pure simulation core (no DOM, no Canvas).
 //
 // A 2D terraced-garden puzzle: a hillside garden of soil plots, rocks,
 // water channels and shade trees. The ONE mechanic: tend the terrace —
@@ -25,7 +25,7 @@
 //   (b) market orders & frost: frostKill() — crops unharvested at
 //       frostTurn are lost; frostTurn is Infinity in every M1 level.
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 export const CROPS = {
   radish: { key: 'radish', name: 'Radish', need: 2, color: '#c94f5e', leaf: '#7ba05b', seedCost: 1 },
@@ -88,10 +88,172 @@ export const LEVELS = [
     orders: [{ crop: 'radish', deadline: 6 }, { crop: 'pumpkin', deadline: 11 }],
     budget: 13, par: 10, frostTurn: Infinity,
   },
+  // --- M2: the terrace grows to 12 plots. Pars are the sum of the
+  // per-order costs (radish 4, carrot 5, pumpkin 6 — plant + waters +
+  // harvest, serial by the one-action rule), so each level's par is
+  // fixed by its order multiset; the deadlines are the design. The
+  // first order of every level carries slack 1 (deadline = its
+  // par-line harvest turn), which forces that crop first: any other
+  // opening loses it late. That is also what breaks the greedy bot —
+  // biggest-first plants the pumpkin (or the pumpkin/carrot decoy)
+  // and the tight first deadline is already gone by the time it
+  // comes back. Budgets stay par+3.
+  {
+    id: 4,
+    name: 'Pumpkin Row',
+    hint: 'A carrot for the early market, a pumpkin for the late — the carrot will not wait.',
+    rows: [
+      '..~.....',
+      '....#...',
+      '.#..~..T',
+      '...T....',
+    ],
+    seeds: { radish: 1, carrot: 1, pumpkin: 1 },
+    // Carrot first (harvest turn 5, deadline 5), pumpkin after
+    // (turn 11, deadline 11). The radish seed is a decoy.
+    orders: [{ crop: 'carrot', deadline: 5 }, { crop: 'pumpkin', deadline: 11 }],
+    budget: 14, par: 11, frostTurn: Infinity,
+  },
+  {
+    id: 5,
+    name: 'The Radish Bed',
+    hint: 'Three radishes, three market days — plant the first before the sun moves.',
+    rows: [
+      '.T...~.',
+      '.......',
+      '.#...#.',
+      '....T..',
+    ],
+    seeds: { radish: 3, carrot: 1 },
+    // Radish, radish, radish (harvest turns 4/8/12; deadlines
+    // 4/9/13). The carrot seed is the decoy greedy plants first.
+    orders: [{ crop: 'radish', deadline: 4 }, { crop: 'radish', deadline: 9 }, { crop: 'radish', deadline: 13 }],
+    budget: 15, par: 12, frostTurn: Infinity,
+  },
+  {
+    id: 6,
+    name: 'Second Sowing',
+    hint: 'Two radishes and a carrot — the carrot ripens slowest, so mind the order.',
+    rows: [
+      '..~.T...',
+      '....#...',
+      '.#....~.',
+      '..T.....',
+    ],
+    seeds: { radish: 2, carrot: 1, pumpkin: 1 },
+    // Radish, radish, carrot (harvest turns 4/8/13; deadlines
+    // 4/9/14). The pumpkin seed is the decoy greedy plants first.
+    orders: [{ crop: 'radish', deadline: 4 }, { crop: 'radish', deadline: 9 }, { crop: 'carrot', deadline: 14 }],
+    budget: 16, par: 13, frostTurn: Infinity,
+  },
+  {
+    id: 7,
+    name: 'The Carrot Patch',
+    hint: 'A radish first, then two carrots — the market clock is the real crop.',
+    rows: [
+      '..T....',
+      '...~...',
+      '.#...#.',
+      '....T..',
+      '..~....',
+    ],
+    seeds: { radish: 1, carrot: 2, pumpkin: 1 },
+    // Radish, carrot, carrot (harvest turns 4/9/14; deadlines
+    // 4/10/15). A tall 7x5 bed; the pumpkin seed is the decoy.
+    orders: [{ crop: 'radish', deadline: 4 }, { crop: 'carrot', deadline: 10 }, { crop: 'carrot', deadline: 15 }],
+    budget: 17, par: 14, frostTurn: Infinity,
+  },
+  {
+    id: 8,
+    name: 'Three Carrots',
+    hint: 'Three carrots, three market days — plant only what the board asks for.',
+    rows: [
+      '....T.~.',
+      '........',
+      '.#..~.#.',
+      '..T.....',
+    ],
+    seeds: { carrot: 3, pumpkin: 1 },
+    // Carrot, carrot, carrot (harvest turns 5/10/15; deadlines
+    // 5/11/16). The pumpkin seed is the decoy greedy plants first.
+    orders: [{ crop: 'carrot', deadline: 5 }, { crop: 'carrot', deadline: 11 }, { crop: 'carrot', deadline: 16 }],
+    budget: 18, par: 15, frostTurn: Infinity,
+  },
+  {
+    id: 9,
+    name: 'Gourd Terrace',
+    hint: 'A radish to open, two pumpkins to close — the pumpkin seed is no shortcut.',
+    rows: [
+      '.~......',
+      '.~..#...',
+      '.#..~..T',
+      '....T...',
+      '..~.....',
+    ],
+    seeds: { radish: 1, pumpkin: 2, carrot: 1 },
+    // Radish, pumpkin, pumpkin (harvest turns 4/10/16; deadlines
+    // 4/11/17). A channel run down the left edge — the M4 seed:
+    // every channel cell here feeds two or more soil plots.
+    orders: [{ crop: 'radish', deadline: 4 }, { crop: 'pumpkin', deadline: 11 }, { crop: 'pumpkin', deadline: 17 }],
+    budget: 19, par: 16, frostTurn: Infinity,
+  },
+  {
+    id: 10,
+    name: 'Market Rush',
+    hint: 'Carrot first, pumpkins after — the late market pays for patience.',
+    rows: [
+      '..~.T..',
+      '.......',
+      '.#..~..',
+      '....T..',
+      '..#....',
+    ],
+    seeds: { carrot: 1, pumpkin: 2, radish: 1 },
+    // Carrot, pumpkin, pumpkin (harvest turns 5/11/17; deadlines
+    // 5/12/18). The radish seed is a decoy.
+    orders: [{ crop: 'carrot', deadline: 5 }, { crop: 'pumpkin', deadline: 12 }, { crop: 'pumpkin', deadline: 18 }],
+    budget: 20, par: 17, frostTurn: Infinity,
+  },
+  {
+    id: 11,
+    name: 'The Full Basket',
+    hint: 'Four orders, one pair of hands — radishes first, carrots last.',
+    rows: [
+      '..T..~..',
+      '........',
+      '.#..#..T',
+      '..~..T..',
+    ],
+    seeds: { radish: 2, carrot: 2, pumpkin: 1 },
+    // Radish, radish, carrot, carrot (harvest turns 4/8/13/18;
+    // deadlines 4/9/14/19). First four-order plot; the pumpkin
+    // seed is the decoy greedy plants first.
+    orders: [{ crop: 'radish', deadline: 4 }, { crop: 'radish', deadline: 9 }, { crop: 'carrot', deadline: 14 }, { crop: 'carrot', deadline: 19 }],
+    budget: 21, par: 18, frostTurn: Infinity,
+  },
+  {
+    id: 12,
+    name: 'The Grand Terrace',
+    hint: 'Radish, carrot, pumpkin, radish — the board sets the order.',
+    rows: [
+      '.T..~...',
+      '....#.#.',
+      '..~..#..',
+      '...T..T.',
+      '....~..#',
+    ],
+    seeds: { radish: 2, carrot: 2, pumpkin: 1 },
+    // Radish, carrot, pumpkin, radish (harvest turns 4/9/15/19;
+    // deadlines 4/10/16/20). The deadlines force exactly one
+    // sequence — any other opening loses an order late. The second
+    // carrot seed is a decoy: only one carrot is on the board.
+    orders: [{ crop: 'radish', deadline: 4 }, { crop: 'carrot', deadline: 10 }, { crop: 'pumpkin', deadline: 16 }, { crop: 'radish', deadline: 20 }],
+    budget: 22, par: 19, frostTurn: Infinity,
+  },
 ];
 
-// Locked content: M2 grows the terrace to 12 plots. The select screen
-// shows all 12 plates; 4-12 are "?" until M2 plants them.
+// All 12 terrace plots are planted. The select screen shows all 12
+// plates; a plot unlocks when the previous one is cleared.
 export const TOTAL_PLOTS = 12;
 
 export function levelById(id) {
@@ -374,12 +536,35 @@ function solveFromState(level, plots, seeds, ordersDone, turn) {
   const startDone = ordersDone.slice();
 
   const heuristic = (pls, sds, done) => {
+    // Joint per-crop lower bound: each unfulfilled order needs its
+    // OWN crop instance — a planted crop can serve at most one
+    // order, so the old per-order min (which priced two orders of
+    // the same crop off the same planted crop) underestimated badly
+    // on duplicate orders and the search exploded (L9/L11/L12
+    // hit the expansion cap in M2). Group unfulfilled orders by
+    // crop; price the planted instances (waters left + harvest) and
+    // fresh plants (plant + waters + harvest) separately and take
+    // the cheapest instances per crop. Still a true lower bound:
+    // every order needs a distinct instance, and each instance
+    // costs at least its cheapest price.
     let h = 0;
+    const byCrop = {};
     for (let i = 0; i < level.orders.length; i++) {
       if (done[i]) continue;
-      const r = remainingForOrder([...pls.values()], sds, level.orders[i]);
-      if (r === Infinity) return Infinity;
-      h += r;
+      (byCrop[level.orders[i].crop] = byCrop[level.orders[i].crop] || []).push(i);
+    }
+    for (const crop of Object.keys(byCrop)) {
+      const need = CROPS[crop].need;
+      const k = byCrop[crop].length;
+      const planted = [];
+      for (const p of pls.values()) {
+        if (p.crop === crop) planted.push((need - p.stage) + 1);
+      }
+      const seedsLeft = sds[crop] || 0;
+      if (planted.length + seedsLeft < k) return Infinity;
+      planted.sort((a, b) => a - b);
+      const fresh = need + 2;
+      for (let i = 0; i < k; i++) h += i < planted.length ? planted[i] : fresh;
     }
     return h;
   };
