@@ -1,5 +1,17 @@
 # Sunroot — DEVLOG
 
+## v0.2.0 — M2 level craft (2026-12-09)
+
+The terrace grows to 12 plots. Nine hand-crafted plots (Pumpkin Row, The Radish Bed, Second Sowing, The Carrot Patch, Three Carrots, Gourd Terrace, Market Rush, The Full Basket, The Grand Terrace) with solver-certified pars 11–19, strictly increasing from L3's 10 (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16 < 17 < 18 < 19), budgets par+3 (14–22). Each plot has its own identity — size (7×4 to 8×5), channel runs, rock clusters, tree placements — and its own deadline structure: the first order of every plot carries one turn of slack, so the market board sets the order and any other opening loses it `late`. L11 is the first four-order plot; L12's deadlines force exactly one sequence (radish, carrot, pumpkin, radish). M4 seeds planted in the layouts: channel cells feeding two or more soil plots (Gourd Terrace's left-edge channel run), trees shading plots.
+
+**Design rule that makes the ladder work:** par is the sum of the per-order costs (radish 4, carrot 5, pumpkin 6 — plant + waters + harvest, serial by the one-action rule), so a level's par is fixed by its order multiset and the deadlines are the design. Every level carries a seed bigger than its first required crop (or a decoy of one), so the greedy biggest-first bot plants the wrong thing first and the tight first deadline is gone by the time it comes back — greedy loses on all 12. A pumpkin×3 level was rejected in design for exactly this reason: with only pumpkin seeds, biggest-first IS the optimal line and the gate cannot fail it.
+
+**Solver fix in the loop:** the first M2 draft solved L1–L8 and L10 but returned NULL for L9, L11 and L12 — the old per-order heuristic priced two orders of the same crop off the same planted crop, underestimated badly on duplicate orders, and the search hit the 200k expansion cap (smoke took 43s, 173/177). Fix: a joint per-crop heuristic that prices planted instances (waters left + harvest) and fresh plants separately and takes the cheapest instances per crop — still a true lower bound, now tight on duplicates. After the fix the whole smoke suite runs in 7.8s and every level solves fast.
+
+**Bot gates (all passing):** decision bot clears all 12 at par via public act(); greedy biggest-first, no-input wait, and random-act bots lose everywhere (0/100 per plot in the harness; a 2000-trial probe measures 0/2000 on every plot, L1–L12).
+
+**Self-test results (2026-12-09, this run):** smoke 198/198; bot all gates; render-check + tail-check + size sweep run after this entry (see the M2 run log).
+
 ## v0.1.0 — M1 core (2026-12-09)
 
 The first terrace of the chain. Three hand-crafted plots (First Furrow, Two Rows, Market Day) with solver-certified pars 4/9/10 and budgets par+3 (7/12/13). One readable verb — tend the terrace — with four tools (PLANT seed packets, WATER, HARVEST, WAIT), named denials, and a deterministic sim in `physics.js` (exact A* solver, water-flow/shade + market-orders/frost defined and unit-tested, locked in the UI as `?` slots for M4).
