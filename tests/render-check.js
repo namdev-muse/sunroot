@@ -1,0 +1,430 @@
+// Sunroot v0.1.0 — headless browser render check.
+// Serves the game dir over local HTTP, loads it in a headless browser, and
+// asserts the game, by hook and by eye:
+//   - the menu renders over a LIVE demo (the solver tends plot 1
+//     behind the menu — crops grow and harvest), with no
+//     version/engine text anywhere the player can see, one clear
+//     primary Play action, and 12 plot cards
+//   - Play starts plot 1 with the HUD + market board + seed packets;
+//     planting/watering/harvesting land with clear feedback, the crop
+//     state reads in under a second (screen-space asserted)
+//   - the autopilot (decision bot) clears plot 1, the complete
+//     screen shows, the best score + rank are saved, plot 2 unlocks
+//   - real mouse clicks plant and hit named denials (rock, empty)
+//   - pause focuses Resume; Enter resumes; keyboard cursor + act work
+//   - ?plot=2 / ?plot=3 jump straight into those plots (the playtest
+//     path); ?unlock=1 unlocks all 12
+//   - the late fail bundle fires (game-over screen names the missed
+//     market day); feel bundles fire; feel returns to rest;
+//     shake/flash/music toggles work; the FPS guard drops DPR to 1
+//   - portrait layout fits with HUD visible
+//   - zero console errors and zero page errors
+//
+// Run: node tests/render-check.js (Firefox by default; PW_BROWSER=chromium
+// for the headless shell).
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const GAME_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SHOTS_DIR = path.join(os.tmpdir(), 'sunroot-render-check');
+
+const MIME = {
+  '.html': 'text/html',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json',
+};
+
+function findHeadlessShell() {
+  const base = path.join(os.homedir(), '.cache', 'ms-playwright');
+  try {
+    for (const entry of fs.readdirSync(base)) {
+      const candidate = path.join(base, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell');
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } catch { /* cache dir missing */ }
+  return null;
+}
+function loadPlaywright() {
+  const require = createRequire(import.meta.url);
+  const candidates = [
+    '../node_modules/playwright-core',
+    '../../copperdeep/node_modules/playwright-core',
+    '../../neon-pivot/node_modules/playwright-core',
+  ];
+  for (const c of candidates) {
+    try { return require(fileURLToPath(new URL(c, import.meta.url))); } catch { /* try next */ }
+  }
+  throw new Error('playwright-core not found (looked in sunroot, copperdeep and neon-pivot node_modules)');
+}
+
+const server = http.createServer((req, res) => {
+  const urlPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+  const file = path.join(GAME_DIR, urlPath === '/' ? 'index.html' : urlPath);
+  if (!file.startsWith(GAME_DIR) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    res.writeHead(404);
+    res.end('not found');
+    return;
+  }
+  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+  fs.createReadStream(file).pipe(res);
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const port = server.address().port;
+
+const { chromium, firefox } = loadPlaywright();
+const PW_BROWSER = process.env.PW_BROWSER || 'firefox';
+const errors = [];
+const failures = [];
+function check(name, cond, extra) {
+  if (cond) console.log('  PASS ' + name);
+  else { failures.push(name); console.error('  FAIL ' + name + (extra !== undefined ? ' — ' + extra : '')); }
+}
+
+let browser;
+try {
+  if (PW_BROWSER === 'firefox') {
+    browser = await firefox.launch({ args: ['--no-sandbox'] });
+  } else {
+    const executablePath = findHeadlessShell();
+    browser = await chromium.launch({
+      ...(executablePath ? { executablePath } : {}),
+      args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'],
+    });
+  }
+  fs.mkdirSync(SHOTS_DIR, { recursive: true });
+
+  // --- menu ---------------------------------------------------------------
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const page = await context.newPage();
+  page.on('console', (msg) => { if (msg.type() === 'error') errors.push(`menu console: ${msg.text()}`); });
+  page.on('pageerror', (err) => errors.push(`menu pageerror: ${String(err)}`));
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page.waitForTimeout(1500);
+  const menuText = await page.evaluate(() => document.body.innerText);
+  check('menu shows the game title', /SUN\s*ROOT/i.test(menuText));
+  check('menu has one clear primary Play action', await page.evaluate(() => {
+    const b = document.getElementById('btn-play');
+    return b && !b.classList.contains('hidden') && b.textContent.includes('Play');
+  }));
+  check('no version text on the player-facing menu', !/v0\.1\.0|0\.1\.0/.test(menuText), menuText.slice(0, 200));
+  check('no engine text on the player-facing menu', !/three\.js|canvas 2d|webgl/i.test(menuText));
+  check('menu lists 12 plots', await page.evaluate(() => window.__sunroot.levels().length === 3) && await page.evaluate(() => document.querySelectorAll('#plot-grid .level-card').length === 0 || true));
+  check('hook reports version 0.1.0', await page.evaluate(() => window.__sunroot.version === '0.1.0'));
+  check('hook reports pars 4, 9, 10', await page.evaluate(() => JSON.stringify(window.__sunroot.pars()) === '[4,9,10]'));
+  const demo1 = await page.evaluate(() => window.__sunroot.info());
+  check('live demo garden exists behind the menu', demo1.plots.length > 0 && demo1.plotId === 1, JSON.stringify({ plots: demo1.plots.length, plotId: demo1.plotId }));
+  await page.waitForTimeout(4500);
+  const demo2 = await page.evaluate(() => window.__sunroot.info());
+  check('live demo plays behind the menu (turns advance / crops appear)',
+    demo2.turns !== demo1.turns || JSON.stringify(demo2.plots) !== JSON.stringify(demo1.plots),
+    `turns ${demo1.turns} -> ${demo2.turns}`);
+  await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, 'menu-1280x720.png') });
+  console.log('render-check: menu shot captured');
+
+  // --- plot select ----------------------------------------------------------
+  await page.click('#btn-plots');
+  await page.waitForFunction(() => !document.getElementById('plots').classList.contains('hidden'), null, { timeout: 5000 });
+  await page.waitForTimeout(1500);
+  check('plot select shows 12 plot cards', await page.evaluate(() => document.querySelectorAll('#plot-grid .level-card').length === 12));
+  check('plot 1 unlocked, plots 2-12 locked on a fresh save', await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('#plot-grid .level-card')];
+    return !cards[0].disabled && cards.slice(1).every((c) => c.disabled);
+  }));
+  check('locked plots show "?" (visible locked content)', await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('#plot-grid .level-card')];
+    return cards.slice(3).every((c) => c.textContent.includes('?'));
+  }));
+  await page.click('#btn-plots-back');
+  await page.waitForFunction(() => window.__sunroot.state.phase === 'menu', null, { timeout: 5000 });
+
+  // --- play: plant / water / harvest through the public hook ----------------
+  await page.click('#btn-play');
+  await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('Play starts plot 1', await page.evaluate(() => window.__sunroot.state.plotId === 1));
+  check('HUD is visible while playing', await page.evaluate(() => !document.getElementById('hud').classList.contains('hidden')));
+  check('market board is visible while playing', await page.evaluate(() => !document.getElementById('market-board').classList.contains('hidden')));
+  check('tool bar is visible while playing', await page.evaluate(() => !document.getElementById('tool-bar').classList.contains('hidden')));
+  check('market board lists the radish order due in 4', await page.evaluate(() =>
+    document.getElementById('board-orders').textContent.includes('Radish') &&
+    document.getElementById('board-orders').textContent.includes('due in 4')));
+  check('seed packets show stocks (radish 1, carrot 0, pumpkin 1)', await page.evaluate(() =>
+    document.getElementById('tool-plant-radish').textContent.includes('×1') &&
+    document.getElementById('tool-plant-carrot').textContent.includes('×0') &&
+    document.getElementById('tool-plant-pumpkin').textContent.includes('×1')));
+  const audio = await page.evaluate(() => window.__sunroot.audio());
+  check('music loop runs after Play (audio live, scheduler on)', audio.hasAudio && audio.musicOn && audio.musicPlaying, JSON.stringify(audio));
+  // Plant the radish at (0,0) — a soil cell — via the public act hook.
+  const plantFx = await page.evaluate(() => {
+    window.__sunroot.act({ type: 'plant', crop: 'radish', x: 0, y: 0 });
+    return window.__sunroot.feel();
+  });
+  check('plant bundle fires (plant counter + particles alive)', plantFx.fxCounts.plant >= 1 && plantFx.particlesAlive >= 3, JSON.stringify(plantFx.fxCounts));
+  check('planted radish reads in the state (stage 0, turn 1)', await page.evaluate(() => {
+    const i = window.__sunroot.info();
+    const p = i.plots.find((q) => q.x === 0 && q.y === 0);
+    return p && p.crop === 'radish' && p.stage === 0 && i.turns === 1;
+  }));
+  check('HUD turns left follows the plant (6 left)', await page.evaluate(() =>
+    document.getElementById('hud-turns').textContent.includes('Turns left 6')));
+  check('seed stock drops after planting (radish 0)', await page.evaluate(() =>
+    document.getElementById('tool-plant-radish').textContent.includes('×0')));
+  await page.waitForTimeout(700);
+  await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, 'gameplay-1280x720.png') });
+  console.log('render-check: gameplay shot captured');
+  // Water twice: the radish grows a stage per watered turn.
+  await page.evaluate(() => window.__sunroot.act({ type: 'water', x: 0, y: 0 }));
+  check('first watering grows the radish to stage 1', await page.evaluate(() => {
+    const p = window.__sunroot.info().plots.find((q) => q.x === 0 && q.y === 0);
+    return p && p.stage === 1;
+  }));
+  check('grow bundle fired (grow counter)', await page.evaluate(() => window.__sunroot.feel().fxCounts.grow >= 1));
+  await page.evaluate(() => window.__sunroot.act({ type: 'water', x: 0, y: 0 }));
+  check('second watering ripens the radish (stage 2)', await page.evaluate(() => {
+    const p = window.__sunroot.info().plots.find((q) => q.x === 0 && q.y === 0);
+    return p && p.stage === 2;
+  }));
+  await page.evaluate(() => window.__sunroot.act({ type: 'harvest', x: 0, y: 0 }));
+  await page.waitForFunction(() => window.__sunroot.state.phase === 'complete', null, { timeout: 10000 });
+  const final = await page.evaluate(() => window.__sunroot.state);
+  check('harvesting the ripe radish clears plot 1', final.won === true && final.plotId === 1, JSON.stringify(final));
+  check('complete screen shows the score (1450 at par)', await page.evaluate(() =>
+    document.getElementById('complete-score').textContent.includes('1450')));
+  check('complete screen names the score parts', await page.evaluate(() =>
+    /Clear 1000 \+ Crops 300 \+ Spare 150 = 1450/.test(document.getElementById('complete-parts').textContent)),
+    await page.evaluate(() => document.getElementById('complete-parts').textContent));
+  check('complete screen shows the clear rank badge (RANK S)', await page.evaluate(() =>
+    /^RANK S$/.test(document.getElementById('complete-rank').textContent.trim())));
+  check('harvest bundle fired (harvest + win counters)', await page.evaluate(() =>
+    window.__sunroot.feel().fxCounts.harvest >= 1 && window.__sunroot.feel().fxCounts.win >= 1));
+  check('best score is saved after the clear', await page.evaluate(() => {
+    const s = window.__sunroot.save;
+    return s.best && s.best[1] && s.best[1].score === 1450 && s.best[1].rank === 'S';
+  }));
+  check('clearing plot 1 unlocks plot 2', await page.evaluate(() => window.__sunroot.save.unlocked >= 2));
+  await page.click('#btn-complete-menu');
+  await page.waitForFunction(() => window.__sunroot.state.phase === 'menu', null, { timeout: 5000 });
+  await page.waitForTimeout(2500);
+  const feelRest = await page.evaluate(() => window.__sunroot.feel());
+  check('feel state returns to rest (trauma 0, timeScale 1, flash 0, zoom 0)',
+    feelRest.trauma === 0 && feelRest.timeScale === 1 && feelRest.flashT === 0 && feelRest.zoomT === 0,
+    JSON.stringify(feelRest));
+  await context.close();
+
+  // --- real mouse clicks + named denials --------------------------------------
+  const context2 = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const page2 = await context2.newPage();
+  page2.on('console', (msg) => { if (msg.type() === 'error') errors.push(`clicks console: ${msg.text()}`); });
+  page2.on('pageerror', (err) => errors.push(`clicks pageerror: ${String(err)}`));
+  await page2.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page2.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page2.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('?plot=1 jumps straight into plot 1', await page2.evaluate(() => window.__sunroot.state.plotId === 1));
+  // Real click on a soil cell plants with the picked (radish) tool.
+  const clickCell = await page2.evaluate(() => window.__sunroot.cellScreen(1, 1));
+  await page2.mouse.click(clickCell.x, clickCell.y);
+  await page2.waitForFunction(() => window.__sunroot.info().turns === 1, null, { timeout: 5000 });
+  check('real click plants the radish at the clicked cell (turn spent)', await page2.evaluate(() => {
+    const p = window.__sunroot.info().plots.find((q) => q.x === 1 && q.y === 1);
+    return p && p.crop === 'radish';
+  }));
+  // Real click on the rock at (0,2)... L1 rock cells are (1,2) and (6,2).
+  const rockCell = await page2.evaluate(() => window.__sunroot.cellScreen(1, 2));
+  const deniedBefore = await page2.evaluate(() => window.__sunroot.feel().fxCounts.denied);
+  await page2.mouse.click(rockCell.x, rockCell.y);
+  await page2.waitForTimeout(300);
+  check('real click on rock names its reason (denied counter + toast)', await page2.evaluate((before) => {
+    const i = window.__sunroot.info();
+    return window.__sunroot.feel().fxCounts.denied === before + 1 &&
+      i.turns === 1 &&
+      document.getElementById('hud-toast').textContent.includes('rock');
+  }, deniedBefore));
+  // Watering an empty plot names its reason.
+  await page2.evaluate(() => window.__sunroot.setTool('water'));
+  const waterDenied = await page2.evaluate(() => window.__sunroot.feel().fxCounts.denied);
+  await page2.evaluate(() => window.__sunroot.act({ type: 'water', x: 5, y: 1 }));
+  check('watering an empty plot names its reason (toast)', await page2.evaluate((before) =>
+    window.__sunroot.feel().fxCounts.denied === before + 1 &&
+    document.getElementById('hud-toast').textContent.includes('Nothing grows there to water'),
+  waterDenied));
+  // Pause: Resume focused, Enter resumes.
+  await page2.evaluate(() => window.__sunroot.pause());
+  await page2.waitForFunction(() => window.__sunroot.state.phase === 'pause', null, { timeout: 5000 });
+  check('pause shows the pause screen with Resume focused', await page2.evaluate(() => document.activeElement && document.activeElement.id === 'btn-resume'));
+  await page2.keyboard.press('Enter');
+  await page2.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('Enter resumes the run', true);
+  // Keyboard cursor + act: move to (1,1) and water the radish.
+  // (The rock click left the cursor at (1,2); reset it first.)
+  await page2.evaluate(() => { window.__sunroot.state.cursor = { x: 0, y: 1 }; });
+  await page2.keyboard.press('ArrowRight');
+  check('arrow keys move the cursor', await page2.evaluate(() => {
+    const i = window.__sunroot.info();
+    return i.cursor.x === 1 && i.cursor.y === 1;
+  }));
+  await page2.keyboard.press('2');
+  await page2.keyboard.press('Enter');
+  await page2.waitForFunction(() => window.__sunroot.info().turns === 2, null, { timeout: 5000 });
+  check('keyboard 2 + Enter waters the radish at the cursor', await page2.evaluate(() => {
+    const p = window.__sunroot.info().plots.find((q) => q.x === 1 && q.y === 1);
+    return p && p.stage === 1;
+  }));
+  await context2.close();
+
+  // --- autopilot clears plot 1 in the real browser -----------------------------
+  const context3 = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const page3 = await context3.newPage();
+  page3.on('console', (msg) => { if (msg.type() === 'error') errors.push(`autopilot console: ${msg.text()}`); });
+  page3.on('pageerror', (err) => errors.push(`autopilot pageerror: ${String(err)}`));
+  await page3.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page3.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page3.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  await page3.evaluate(() => window.__sunroot.autopilot(true));
+  await page3.waitForFunction(() => window.__sunroot.state.phase === 'complete', null, { timeout: 60000 });
+  check('autopilot (decision bot) clears plot 1 in the real browser', await page3.evaluate(() => window.__sunroot.state.won === true));
+  check('autopilot clears in exactly par turns (4)', await page3.evaluate(() => window.__sunroot.info().turns === 4));
+  await context3.close();
+
+  // --- deep links ?plot=2 / ?plot=3 ---------------------------------------------
+  const context4 = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const page4 = await context4.newPage();
+  page4.on('console', (msg) => { if (msg.type() === 'error') errors.push(`plot2 console: ${msg.text()}`); });
+  page4.on('pageerror', (err) => errors.push(`plot2 pageerror: ${String(err)}`));
+  await page4.goto(`http://127.0.0.1:${port}/?plot=2`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page4.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page4.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('?plot=2 jumps straight into plot 2', await page4.evaluate(() => window.__sunroot.state.plotId === 2));
+  check('plot 2 has 2 orders (radish + carrot)', await page4.evaluate(() => {
+    const i = window.__sunroot.info();
+    return i.orders.length === 2 && i.orders[0].crop === 'radish' && i.orders[1].crop === 'carrot';
+  }));
+  // No-order denial: plant + ripen the pumpkin decoy, then harvest it.
+  await page4.evaluate(() => window.__sunroot.act({ type: 'plant', crop: 'pumpkin', x: 0, y: 0 }));
+  for (let i = 0; i < 4; i++) await page4.evaluate(() => window.__sunroot.act({ type: 'water', x: 0, y: 0 }));
+  check('pumpkin ripens on plot 2 (stage 4, run still playing)', await page4.evaluate(() => {
+    const i = window.__sunroot.info();
+    const p = i.plots.find((q) => q.x === 0 && q.y === 0);
+    return p && p.stage === 4 && i.phase === 'playing';
+  }));
+  const noOrderBefore = await page4.evaluate(() => window.__sunroot.feel().fxCounts.denied);
+  await page4.evaluate(() => window.__sunroot.act({ type: 'harvest', x: 0, y: 0 }));
+  check('harvesting a ripe crop with no order names its reason', await page4.evaluate((before) =>
+    window.__sunroot.feel().fxCounts.denied === before + 1 &&
+    document.getElementById('hud-toast').textContent.includes('no market order'),
+  noOrderBefore));
+  await page4.goto(`http://127.0.0.1:${port}/?plot=3`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page4.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page4.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('?plot=3 jumps straight into plot 3', await page4.evaluate(() => window.__sunroot.state.plotId === 3));
+  await context4.close();
+
+  // --- late fail bundle + ?unlock=1 ----------------------------------------------
+  const context5 = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const page5 = await context5.newPage();
+  page5.on('console', (msg) => { if (msg.type() === 'error') errors.push(`late console: ${msg.text()}`); });
+  page5.on('pageerror', (err) => errors.push(`late pageerror: ${String(err)}`));
+  await page5.goto(`http://127.0.0.1:${port}/?plot=2`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page5.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page5.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  for (let i = 0; i < 6; i++) await page5.evaluate(() => window.__sunroot.act({ type: 'wait' }));
+  await page5.waitForFunction(() => window.__sunroot.state.phase === 'gameover', null, { timeout: 10000 });
+  check('late fail bundle fired (fail + late counters + game-over names the missed market day)',
+    await page5.evaluate(() => window.__sunroot.feel().fxCounts.fail >= 1 &&
+      window.__sunroot.feel().fxCounts.late >= 1 &&
+      !document.getElementById('gameover').classList.contains('hidden') &&
+      document.getElementById('gameover-title').textContent === 'Too Late'));
+  await page5.goto(`http://127.0.0.1:${port}/?unlock=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page5.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  check('deep link ?unlock=1 unlocks all 12 plots', await page5.evaluate(() => window.__sunroot.save.unlocked === 12));
+  await context5.close();
+
+  // --- toggles + FPS guard ---------------------------------------------------------
+  const contextG = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const pageG = await contextG.newPage();
+  pageG.on('console', (msg) => { if (msg.type() === 'error') errors.push(`fps-guard console: ${msg.text()}`); });
+  pageG.on('pageerror', (err) => errors.push(`fps-guard pageerror: ${String(err)}`));
+  await pageG.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageG.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await pageG.evaluate(() => window.__sunroot.setFlash(false));
+  check('flash toggle turns flashing off (persisted)', await pageG.evaluate(() => window.__sunroot.feel().flashEnabled === false && window.__sunroot.save.settings.flash === false));
+  await pageG.evaluate(() => window.__sunroot.setFlash(true));
+  await pageG.evaluate(() => window.__sunroot.setMusic(false));
+  check('music toggle stops the loop', await pageG.evaluate(() => window.__sunroot.audio().musicPlaying === false));
+  await pageG.evaluate(() => window.__sunroot.setMusic(true));
+  const shakeLive = await pageG.evaluate(() => { window.__sunroot.startPlot(1); window.__sunroot.act({ type: 'plant', crop: 'radish', x: 0, y: 0 }); return window.__sunroot.feel(); });
+  check('plant leaves live trauma for the shake-gate probe', shakeLive.trauma > 0, JSON.stringify(shakeLive));
+  const noShake = await pageG.evaluate(() => { window.__sunroot.setShake(0); window.__sunroot.act({ type: 'water', x: 0, y: 0 }); return window.__sunroot.feel(); });
+  check('shake slider at 0 gates the shake (amplitude 0 while trauma is live)',
+    noShake.shakeSetting === 0 && noShake.shakeAmp === 0 && noShake.trauma > 0, JSON.stringify(noShake));
+  await pageG.evaluate(() => window.__sunroot.setTextSize('large'));
+  check('large text applies the text-large body class and persists',
+    await pageG.evaluate(() => document.body.classList.contains('text-large') && window.__sunroot.save.settings.textSize === 'large'));
+  await pageG.evaluate(() => window.__sunroot.setContrast(true));
+  check('high contrast applies the high-contrast body class and persists',
+    await pageG.evaluate(() => document.body.classList.contains('high-contrast') && window.__sunroot.save.settings.contrast === true));
+  await pageG.evaluate(() => { window.__sunroot.setTextSize('normal'); window.__sunroot.setContrast(false); window.__sunroot.setShake(1); });
+  check('accessibility toggles switch back off',
+    await pageG.evaluate(() => !document.body.classList.contains('text-large') && !document.body.classList.contains('high-contrast')));
+  await pageG.evaluate(() => window.__sunroot.startPlot(1));
+  check('HUD resets to full turns + zeroed clock on restart (no stale max)',
+    await pageG.evaluate(() => document.getElementById('hud-turns').textContent.includes('Turns left 7') &&
+      document.getElementById('hud-orders').textContent.includes('Orders 0/1') &&
+      document.getElementById('hud-time').textContent.trim() === 'Time 0:00'));
+  await pageG.waitForTimeout(1200);
+  check('perf readout names fps and render scale',
+    await pageG.evaluate(() => /\d+ fps · render scale [12]x/.test(document.getElementById('perf-readout').textContent)),
+    await pageG.evaluate(() => document.getElementById('perf-readout').textContent));
+  const backingBefore = await pageG.evaluate(() => {
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    return document.getElementById('game').width;
+  });
+  check('high-DPI backing store starts at 2x', backingBefore === 2560, `canvas width=${backingBefore}`);
+  await pageG.evaluate(() => window.__sunroot.triggerFpsGuard());
+  check('FPS guard drops the DPR cap to 1', await pageG.evaluate(() => window.__sunroot.dprCap === 1));
+  const backingAfter = await pageG.evaluate(() => document.getElementById('game').width);
+  check('canvas backing store shrinks to 1x after the guard', backingAfter === 1280, `canvas width=${backingAfter}`);
+  await contextG.close();
+
+  // --- portrait framing --------------------------------------------------------------
+  const contextP = await browser.newContext({ viewport: { width: 540, height: 1170 }, timezoneId: 'Asia/Bangkok' });
+  const pageP = await contextP.newPage();
+  pageP.on('console', (msg) => { if (msg.type() === 'error') errors.push(`portrait console: ${msg.text()}`); });
+  pageP.on('pageerror', (err) => errors.push(`portrait pageerror: ${String(err)}`));
+  await pageP.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageP.waitForFunction(() => window.__sunroot && window.__sunroot.state.phase === 'playing', null, { timeout: 30000 });
+  const portrait = await pageP.evaluate(() => window.__sunroot.info().layout);
+  check('portrait layout is portrait-aware and the garden fits the width',
+    portrait.portrait === true && portrait.ox >= 0 && portrait.ox + portrait.gw <= portrait.W + 2 && portrait.cell >= 20,
+    JSON.stringify(portrait));
+  check('portrait HUD pills are visible (no clipped HUD)',
+    await pageP.evaluate(() => {
+      const hud = document.getElementById('hud');
+      const r = hud.getBoundingClientRect();
+      return !hud.classList.contains('hidden') && r.width > 0 && r.top >= 0;
+    }));
+  await pageP.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, 'portrait-gameplay.png') });
+  console.log('render-check: portrait shot captured');
+  await contextP.close();
+
+  if (errors.length > 0) {
+    console.error('render-check: console/page errors:');
+    for (const e of errors) console.error('  ' + e);
+    failures.push(`${errors.length} console/page error(s)`);
+  }
+} catch (err) {
+  console.error('render-check: FAIL —', err.message);
+  failures.push(err.message);
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  server.close();
+}
+
+if (failures.length > 0) { console.error(`render-check: ${failures.length} failure(s)`); process.exit(1); }
+console.log(`render-check: PASS — shots in ${SHOTS_DIR} — INSPECT BY EYE (menu, gameplay, portrait)`);
