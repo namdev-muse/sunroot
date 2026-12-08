@@ -1,4 +1,4 @@
-// Sunroot v0.1.0 — tail check: the short deep-link / a11y /
+// Sunroot v0.2.0 — tail check: the short deep-link / a11y /
 // portrait / HUD-overflow tail of render-check.js, split out so it
 // runs in ~2 minutes on its own. (Long swiftshader sessions stall on
 // fresh-page boots / repeat navigations, so the tail proves in

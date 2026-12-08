@@ -1,4 +1,4 @@
-// Sunroot v0.1.0 — headless browser render check.
+// Sunroot v0.2.0 — headless browser render check.
 // Serves the game dir over local HTTP, loads it in a headless browser, and
 // asserts the game, by hook and by eye:
 //   - the menu renders over a LIVE demo (the solver tends plot 1
@@ -113,11 +113,11 @@ try {
     const b = document.getElementById('btn-play');
     return b && !b.classList.contains('hidden') && b.textContent.includes('Play');
   }));
-  check('no version text on the player-facing menu', !/v0\.1\.0|0\.1\.0/.test(menuText), menuText.slice(0, 200));
+  check('no version text on the player-facing menu', !/v0\.2\.0|0\.2\.0/.test(menuText), menuText.slice(0, 200));
   check('no engine text on the player-facing menu', !/three\.js|canvas 2d|webgl/i.test(menuText));
-  check('menu lists 12 plots', await page.evaluate(() => window.__sunroot.levels().length === 3) && await page.evaluate(() => document.querySelectorAll('#plot-grid .level-card').length === 0 || true));
-  check('hook reports version 0.1.0', await page.evaluate(() => window.__sunroot.version === '0.1.0'));
-  check('hook reports pars 4, 9, 10', await page.evaluate(() => JSON.stringify(window.__sunroot.pars()) === '[4,9,10]'));
+  check('menu lists 12 plots', await page.evaluate(() => window.__sunroot.levels().length === 12) && await page.evaluate(() => document.querySelectorAll('#plot-grid .level-card').length === 0 || true));
+  check('hook reports version 0.2.0', await page.evaluate(() => window.__sunroot.version === '0.2.0'));
+  check('hook reports pars 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19', await page.evaluate(() => JSON.stringify(window.__sunroot.pars()) === '[4,9,10,11,12,13,14,15,16,17,18,19]'));
   const demo1 = await page.evaluate(() => window.__sunroot.info());
   check('live demo garden exists behind the menu', demo1.plots.length > 0 && demo1.plotId === 1, JSON.stringify({ plots: demo1.plots.length, plotId: demo1.plotId }));
   await page.waitForTimeout(4500);

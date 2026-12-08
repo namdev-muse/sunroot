@@ -1,4 +1,4 @@
-// Sunroot v0.1.0 — smoke tests for the pure sim (physics.js).
+// Sunroot v0.2.0 — smoke tests for the pure sim (physics.js).
 // Run: node tests/smoke.js
 import {
   VERSION, LEVELS, TOTAL_PLOTS, CROPS, levelById, parseLevel,
@@ -14,9 +14,9 @@ function check(name, cond, extra) {
 }
 
 console.log('smoke: Sunroot ' + VERSION);
-check('version is 0.1.0', VERSION === '0.1.0', VERSION);
-check('3 levels defined', LEVELS.length === 3);
-check('12 terrace plates (3 playable, 9 locked "?")', TOTAL_PLOTS === 12);
+check('version is 0.2.0', VERSION === '0.2.0', VERSION);
+check('12 levels defined', LEVELS.length === 12);
+check('12 terrace plates (all 12 playable)', TOTAL_PLOTS === 12);
 
 // --- crop data --------------------------------------------------------------
 check('radish needs 2 watered turns', CROPS.radish.need === 2);
@@ -49,7 +49,8 @@ for (const level of LEVELS) {
       JSON.stringify(replay.scoreParts) + ' vs ' + replay.score);
   }
 }
-check('solver pars strictly increasing (4 < 9 < 10)', pars.length === 3 && pars[0] < pars[1] && pars[1] < pars[2], pars.join(','));
+check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16 < 17 < 18 < 19)',
+  pars.length === 12 && pars.every((p, i) => i === 0 || p > pars[i - 1]), pars.join(','));
 
 // --- L1: the tutorial line, step by step ------------------------------------
 {

@@ -1,4 +1,4 @@
-// Sunroot v0.1.0 — bot harness (anti-slop gates).
+// Sunroot v0.2.0 — bot harness (anti-slop gates).
 // Run: node tests/bot.js
 //
 // Gates:
