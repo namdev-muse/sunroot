@@ -2,7 +2,7 @@
 
 A 2D terraced-garden puzzle built with vanilla Canvas 2D. Tend a hillside garden: plant, water and harvest each crop to its market order before the frost — without wasting a turn or a drop. Reading the garden is the skill.
 
-**Status: v0.2.0 — M2 level craft** (12 plots, solver pars 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, budgets par+3; ranks S ≤ par+1 / A ≤ par+4. Water-flow/shade + market-orders/frost depth systems are defined and unit-tested in `physics.js` but locked in the UI as "?" slots — M4 wires them in. Every plot's first order carries a deadline with one turn of slack, so the market board sets the order and biggest-first play loses it late on every plot.) Local play: `npm run serve` (port 8943), then open the printed URL.
+**Status: v0.3.0 — M3 feel & juice** (12 plots, solver pars 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, budgets par+3; ranks S ≤ par+1 / A ≤ par+4. Every event now carries its feedback bundle — plant / water (pops name the outcome: GROWING / RIPENING) / harvest (gold board flash) / wait (dust + WAITED) / named-denial red-X marker / restart / win / fail — with a crops + water HUD readout and a picked-tool highlight that reads at a glance. Water-flow/shade + market-orders/frost depth systems are defined and unit-tested in `physics.js` but locked in the UI as "?" slots — M4 wires them in. Every plot's first order carries a deadline with one turn of slack, so the market board sets the order and biggest-first play loses it late on every plot.) Local play: `npm run serve` (port 8943), then open the printed URL.
 
 ![Sunroot menu — the demo garden at work behind the panels](docs/screenshots/menu-1280x720.png)
 

@@ -1,4 +1,4 @@
-// Sunroot v0.2.0 — pure simulation core (no DOM, no Canvas).
+// Sunroot v0.3.0 — pure simulation core (no DOM, no Canvas).
 //
 // A 2D terraced-garden puzzle: a hillside garden of soil plots, rocks,
 // water channels and shade trees. The ONE mechanic: tend the terrace —
@@ -25,7 +25,7 @@
 //   (b) market orders & frost: frostKill() — crops unharvested at
 //       frostTurn are lost; frostTurn is Infinity in every M1 level.
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 
 export const CROPS = {
   radish: { key: 'radish', name: 'Radish', need: 2, color: '#c94f5e', leaf: '#7ba05b', seedCost: 1 },

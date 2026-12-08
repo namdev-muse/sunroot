@@ -1,4 +1,4 @@
-// Sunroot v0.2.0 — game shell (Canvas 2D rendering, screens, feel).
+// Sunroot v0.3.0 — game shell (Canvas 2D rendering, screens, feel).
 // Pure sim lives in physics.js; this file owns presentation + input.
 import {
   VERSION, LEVELS, TOTAL_PLOTS, CROPS, CROP_ORDER, levelById,
@@ -64,11 +64,19 @@ function tone(freq, dur, type = 'sine', vol = 0.2, when = 0, slideTo = null) {
 const sfx = {
   tick() { tone(1200, 0.05, 'square', 0.06); },
   plant() { tone(180, 0.12, 'sine', 0.22, 0, 90); tone(660, 0.1, 'sine', 0.12, 0.05, 990); },
-  water() { tone(880, 0.09, 'sine', 0.14, 0, 660); tone(1100, 0.09, 'sine', 0.12, 0.07, 880); tone(1320, 0.1, 'sine', 0.1, 0.14, 990); },
+  water(stage = 0) {
+    // Pitch rises with the crop's growth stage, so a long watering
+    // run on one pumpkin does not repeat the same sound each turn.
+    const base = 880 + stage * 70;
+    tone(base, 0.09, 'sine', 0.14, 0, base * 0.75);
+    tone(base + 220, 0.09, 'sine', 0.12, 0.07, base * 0.8);
+    tone(base + 440, 0.1, 'sine', 0.1, 0.14, base * 0.75);
+  },
   grow() { tone(520, 0.1, 'triangle', 0.1, 0, 780); },
   harvest() { tone(784, 0.14, 'triangle', 0.2); tone(1047, 0.18, 'triangle', 0.16, 0.07); },
   denied() { tone(160, 0.16, 'sawtooth', 0.16); },
   wait() { tone(440, 0.07, 'sine', 0.08); },
+  restart() { tone(392, 0.1, 'sine', 0.12); tone(523, 0.14, 'sine', 0.12, 0.08); },
   win() { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.22, 'triangle', 0.2, i * 0.09)); },
   lose() { tone(220, 0.3, 'sawtooth', 0.18); tone(147, 0.4, 'sawtooth', 0.16, 0.12); },
 };
@@ -135,7 +143,12 @@ const feel = {
   flashT: 0, flashMax: 0, flashColor: '255,255,255', zoomT: 0,
   particles: [], pops: [], shockwaves: [],
   growPops: [], // {x, y, t} — leaf burst anchors for crops that just grew
-  fxCounts: { plant: 0, water: 0, harvest: 0, wait: 0, denied: 0, win: 0, fail: 0, late: 0, frost: 0, grow: 0 },
+  denials: [], // {x, y, t} — red X markers on the cell a denial named
+  wateredFx: [], // {x, y, t, life} — crops drinking right now (the sim's
+  // watered flag is consumed by advanceTurn inside the same act, so
+  // the visible water state lives here, not on the plot)
+  lastWaterPop: '', // text of the last water pop (GROWING / RIPENING) — asserted in render-check
+  fxCounts: { plant: 0, water: 0, harvest: 0, wait: 0, denied: 0, win: 0, fail: 0, late: 0, frost: 0, grow: 0, restart: 0 },
 };
 let dprCap = 2;
 let fpsLowT = 0;
@@ -181,6 +194,8 @@ function clearTransient() {
   $('hud-toast').classList.add('hidden');
   clearTimeout(toast._t);
   feel.pops.length = 0;
+  feel.wateredFx.length = 0;
+  feel.denials.length = 0;
 }
 
 function refreshMenu() {
@@ -252,7 +267,17 @@ function startPlot(id) {
 }
 
 function restartCurrent() {
+  const wasPlaying = state.phase === 'playing';
   startPlot(state.plotId);
+  if (!wasPlaying || !state.run) return;
+  // Restart bundle: a fresh garden reads at a glance, not as a
+  // silent reset — soft chime + flash + a pop at the garden centre.
+  feel.fxCounts.restart++;
+  sfx.restart();
+  feel.flashColor = '255,255,255';
+  feel.flashT = save.settings.flash ? 0.15 : 0;
+  feel.flashMax = 0.15;
+  feel.pops.push({ x: state.run.grid.cols / 2, y: state.run.grid.rows / 2, text: 'FRESH GARDEN', t: 0 });
 }
 
 const FAIL_TITLES = { late: 'Too Late', budget: 'Out of Turns', frost: 'Frost Took Them' };
@@ -286,7 +311,10 @@ function endRun() {
     setTimeout(() => {
       if (state.phase !== 'playing' || state.run !== run) return;
       state.phase = 'complete';
-      const isLast = run.level.id >= LEVELS.length;
+      // "All Plots Clear" only when every plot actually has a best
+      // score — clearing plot 12 via a deep link is not the whole
+      // terrace (M2 wart: isLast used to check the id alone).
+      const isLast = Object.keys(save.best).length >= LEVELS.length;
       $('complete-title').textContent = isLast ? 'All Plots Clear' : 'Plot Clear';
       $('complete-rank').textContent = 'RANK ' + rank;
       $('complete-rank').className = 'rank-' + rank;
@@ -312,6 +340,10 @@ function endRun() {
     feel.flashColor = '201,79,94';
     feel.flashT = save.settings.flash ? 0.35 : 0;
     feel.flashMax = 0.35;
+    // The market board flashes red: the failed order is the story.
+    const board = $('market-board');
+    board.classList.add('fail-flash');
+    setTimeout(() => board.classList.remove('fail-flash'), 1200);
     setTimeout(() => {
       if (state.phase !== 'playing' || state.run !== run) return;
       state.phase = 'gameover';
@@ -343,6 +375,24 @@ function updateHud() {
   if (!run) return;
   $('hud-plot').textContent = `Plot ${run.level.id}: ${run.level.name}`;
   $('hud-orders').textContent = `Orders ${ordersDone(run)}/${run.level.orders.length}`;
+  // Crops + water readout (M3): what is growing, what is ripe, and
+  // what is drinking this turn — the water state, not just the soil.
+  let growing = 0;
+  let ripe = 0;
+  for (const p of run.plots.values()) {
+    if (!p.crop) continue;
+    if (p.stage >= CROPS[p.crop].need) ripe++;
+    else growing++;
+  }
+  // Water readout: the crops visibly drinking right now (see
+  // wateredFx — the sim flag is gone by the time a frame draws).
+  const watered = feel.wateredFx.length;
+  $('hud-crops').textContent = (growing + ripe) === 0
+    ? 'Crops: none planted'
+    : `Crops ${growing} growing · ${ripe} ripe`;
+  $('hud-water').textContent = watered === 0
+    ? 'Water: none drinking'
+    : `Water: ${watered} crop${watered === 1 ? '' : 's'} drinking`;
   const left = run.level.budget - run.turn;
   $('hud-turns').textContent = `Turns left ${left}`;
   const fill = $('hud-turns-fill');
@@ -445,6 +495,11 @@ function tryAct(action) {
     feel.fxCounts.denied++;
     sfx.denied();
     feel.trauma = Math.min(1, feel.trauma + 0.05);
+    // A red X marks the cell the denial named, so the reason is
+    // visible in the garden as well as in the toast.
+    if (typeof action.x === 'number' && typeof action.y === 'number') {
+      feel.denials.push({ x: action.x, y: action.y, t: 0 });
+    }
     toast(denialMessage(run.deniedReason, action));
     return false;
   }
@@ -458,23 +513,56 @@ function tryAct(action) {
     burst(ev.x + 0.5, ev.y + 0.5, '#7ba05b', 6);
     feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: 'PLANTED', t: 0 });
   } else if (ev && ev.type === 'water') {
+    // Water feedback varies with the crop's growth, so a long
+    // watering run on one pumpkin does not repeat the same cell and
+    // text each turn (M2 wart): the pop names the outcome — the crop
+    // grows, and when the last water lands it ripens.
     feel.fxCounts.water++;
-    sfx.water();
+    const plot = run.plots.get(ev.x + ',' + ev.y);
+    const stageBefore = plot ? plot.stage - 1 : 0;
+    const ripening = plot ? plot.stage >= CROPS[plot.crop].need : false;
+    sfx.water(Math.max(0, stageBefore));
     feel.trauma = Math.min(1, feel.trauma + 0.05);
-    burst(ev.x + 0.5, ev.y + 0.5, '#6fb7d9', 10);
-    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: 'WATERED', t: 0 });
+    // The drinking state is visible for ~1.5s: the soil darkens, a
+    // drop marks the plot, droplets bob above the crop, and the HUD
+    // water line counts it (one entry per cell).
+    feel.wateredFx = feel.wateredFx.filter((f) => !(f.x === ev.x && f.y === ev.y));
+    feel.wateredFx.push({ x: ev.x, y: ev.y, t: 0, life: 1.5 });
+    burst(ev.x + 0.5, ev.y + 0.5, '#6fb7d9', 6 + Math.max(0, stageBefore) * 4);
+    if (ripening) burst(ev.x + 0.5, ev.y + 0.3, '#e3c878', 6);
+    const waterText = ripening ? 'RIPENING' : 'GROWING';
+    feel.lastWaterPop = waterText;
+    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: waterText, color: ripening ? '#b8860b' : '#4f7038', t: 0 });
   } else if (ev && ev.type === 'harvest') {
     feel.fxCounts.harvest++;
     sfx.harvest();
     feel.trauma = Math.min(1, feel.trauma + 0.12);
+    // The harvested crop stops drinking: its water state goes with it.
+    feel.wateredFx = feel.wateredFx.filter((f) => !(f.x === ev.x && f.y === ev.y));
     burst(ev.x + 0.5, ev.y + 0.5, '#e3c878', 18);
     burst(ev.x + 0.5, ev.y + 0.5, CROPS[ev.crop].color, 10);
     feel.shockwaves.push({ x: ev.x + 0.5, y: ev.y + 0.5, t: 0, life: 0.5 });
     feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: '+300', t: 0 });
+    // The market board flashes gold: the delivery lands there.
+    const board = $('market-board');
+    board.classList.add('deliver-flash');
+    setTimeout(() => board.classList.remove('deliver-flash'), 700);
     toast(`${CROPS[ev.crop].name} to market — ${ordersDone(run)}/${run.level.orders.length} orders`);
   } else if (ev && ev.type === 'wait') {
+    // A wait is a real turn: straw dust drifts across the garden
+    // and the turn is named, so the turn advance reads even when
+    // nothing grows.
     feel.fxCounts.wait++;
     sfx.wait();
+    feel.trauma = Math.min(1, feel.trauma + 0.03);
+    for (let i = 0; i < 6; i++) {
+      feel.particles.push({
+        x: 0.5 + Math.random() * run.grid.cols, y: 0.5 + Math.random() * run.grid.rows,
+        vx: 0.4 + Math.random() * 0.6, vy: -0.2 - Math.random() * 0.3,
+        t: 0, life: 0.6 + Math.random() * 0.4, color: '#e3c878',
+      });
+    }
+    feel.pops.push({ x: state.cursor.x + 0.5, y: state.cursor.y, text: 'WAITED', color: '#7a6a55', t: 0 });
   }
   // Growth feedback: every crop that grew this turn pops a leaf
   // burst where it stands, so the turn advance reads at a glance.
@@ -859,8 +947,11 @@ function draw(run, dt) {
     const y0 = py(c.y);
     if (c.kind === '.') {
       const plot = run.plots.get(c.x + ',' + c.y);
+      // Drinking plots read dark + wet: the visible water state is
+      // wateredFx, not the sim flag (consumed inside the act).
+      const drinking = feel.wateredFx.some((f) => f.x === c.x && f.y === c.y);
       const vary = ((c.x * 31 + c.y * 17) % 3);
-      ctx.fillStyle = plot && plot.watered ? '#5d3d24' : ['#6b4a2f', '#755133', '#64452c'][vary];
+      ctx.fillStyle = drinking ? '#5d3d24' : ['#6b4a2f', '#755133', '#64452c'][vary];
       ctx.beginPath();
       ctx.roundRect(x0 + 2, y0 + 2, cell - 4, cell - 4, cell * 0.08);
       ctx.fill();
@@ -873,7 +964,7 @@ function draw(run, dt) {
         ctx.lineTo(x0 + cell * 0.88, y0 + (cell * i) / 4);
         ctx.stroke();
       }
-      if (plot && plot.watered) {
+      if (drinking) {
         // Water drop mark: this plot drinks this turn.
         ctx.fillStyle = '#6fb7d9';
         ctx.beginPath();
@@ -945,6 +1036,17 @@ function draw(run, dt) {
     ctx.translate(-px(p.x + 0.5), -py(p.y + 0.5));
     drawCrop(p.x, p.y, p.crop, p.stage, cell, now, px, py);
     ctx.restore();
+    if (feel.wateredFx.some((f) => f.x === p.x && f.y === p.y)) {
+      // Water shimmer: two droplets bob above a crop that is
+      // drinking this turn, so the water state reads in the world.
+      ctx.fillStyle = 'rgba(111,183,217,0.9)';
+      for (let i = 0; i < 2; i++) {
+        const bob = Math.sin(now * 3 + p.x * 2 + i * 2.4) * cell * 0.05;
+        ctx.beginPath();
+        ctx.arc(px(p.x + 0.5) + (i === 0 ? -cell * 0.14 : cell * 0.14), py(p.y) - cell * 0.08 + bob, cell * 0.055, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
   // Cursor: terracotta corner ticks on the cursor cell (playing only).
@@ -996,12 +1098,32 @@ function draw(run, dt) {
   }
   ctx.globalAlpha = 1;
 
+  // Denial markers: a fading red X on the cell the denial named.
+  for (const d of feel.denials) {
+    const k = 1 - d.t / 0.9;
+    if (k <= 0) continue;
+    ctx.globalAlpha = k;
+    ctx.strokeStyle = '#c94f5e';
+    ctx.lineWidth = Math.max(2, cell * 0.06);
+    ctx.lineCap = 'round';
+    const cx0 = px(d.x);
+    const cy0 = py(d.y);
+    const m = cell * 0.22;
+    ctx.beginPath();
+    ctx.moveTo(cx0 + m, cy0 + m);
+    ctx.lineTo(cx0 + cell - m, cy0 + cell - m);
+    ctx.moveTo(cx0 + cell - m, cy0 + m);
+    ctx.lineTo(cx0 + m, cy0 + cell - m);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
   // Score pops.
   ctx.font = `bold ${Math.max(14, cell * 0.38)}px Georgia, serif`;
   ctx.textAlign = 'center';
   for (const pop of feel.pops) {
     ctx.globalAlpha = Math.max(0, 1 - pop.t / 0.9);
-    ctx.fillStyle = '#9a4a2c';
+    ctx.fillStyle = pop.color || '#9a4a2c';
     ctx.fillText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
   }
   ctx.globalAlpha = 1;
@@ -1056,6 +1178,14 @@ function frame(now) {
     feel.growPops[i].t += rawDt;
     if (feel.growPops[i].t >= 0.4) feel.growPops.splice(i, 1);
   }
+  for (let i = feel.denials.length - 1; i >= 0; i--) {
+    feel.denials[i].t += rawDt;
+    if (feel.denials[i].t >= 0.9) feel.denials.splice(i, 1);
+  }
+  for (let i = feel.wateredFx.length - 1; i >= 0; i--) {
+    feel.wateredFx[i].t += rawDt;
+    if (feel.wateredFx[i].t >= feel.wateredFx[i].life) feel.wateredFx.splice(i, 1);
+  }
 
   const dt = rawDt * feel.timeScale;
 
@@ -1064,6 +1194,12 @@ function frame(now) {
     const timeText = `Time ${formatTime(state.elapsed)}`;
     const timeEl = $('hud-time');
     if (timeEl.textContent !== timeText) timeEl.textContent = timeText;
+    // The water line follows the drinking state: it clears when the
+    // shimmer fades, so the HUD never shows a stale "drinking".
+    const w = feel.wateredFx.length;
+    const waterText = w === 0 ? 'Water: none drinking' : `Water: ${w} crop${w === 1 ? '' : 's'} drinking`;
+    const waterEl = $('hud-water');
+    if (waterEl.textContent !== waterText) waterEl.textContent = waterText;
     if (state.autopilot) {
       state.autopilotTimer -= rawDt;
       if (state.autopilotTimer <= 0) {
@@ -1135,6 +1271,9 @@ function info() {
     seeds: { ...run.seeds },
     orders: run.orders.map((o) => ({ crop: o.crop, deadline: o.deadline, dueIn: o.deadline - run.turn, done: o.done })),
     deniedReason: run.deniedReason,
+    cropsGrowing: [...run.plots.values()].filter((p) => p.crop && p.stage < CROPS[p.crop].need).length,
+    cropsRipe: [...run.plots.values()].filter((p) => p.crop && p.stage >= CROPS[p.crop].need).length,
+    watered: feel.wateredFx.length,
     layout: { cell: layout.cell, ox: layout.ox, oy: layout.oy, gw: layout.gw, gh: layout.gh, portrait: layout.portrait, W: canvas.width, H: canvas.height },
   };
 }
@@ -1163,6 +1302,7 @@ window.__sunroot = {
     trauma: feel.trauma, timeScale: feel.timeScale, flashT: feel.flashT, flashMax: feel.flashMax,
     zoomT: feel.zoomT, slowMoT: feel.slowMoT, particlesAlive: feel.particles.length,
     pops: feel.pops.length, shockwaves: feel.shockwaves.length,
+    denialMarkers: feel.denials.length, lastWaterPop: feel.lastWaterPop,
     shakeSetting: save.settings.shake,
     shakeAmp: feel.trauma * feel.trauma * 14 * save.settings.shake,
     flashEnabled: save.settings.flash,
@@ -1170,6 +1310,7 @@ window.__sunroot = {
   }),
   audio: () => ({ ...audioState, musicOn: save.settings.music, lift: musicLift() }),
   startPlot,
+  restart: restartCurrent,
   act: (action) => tryAct(action),
   setTool: (tool, crop) => setTool(tool, crop),
   autopilot: (on) => { state.autopilot = !!on; state.autopilotPath = []; state.autopilotTimer = 0; },
