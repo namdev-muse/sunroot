@@ -104,6 +104,10 @@ try {
     await page.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
     await page.waitForTimeout(5000); // menu pop-in + demo running
     await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `menu-${size.name}.png`) });
+    // Let the capture settle before navigating: a goto racing a
+    // Firefox screenshot aborts the capture and logs
+    // "Navigated away from page" on the page console (flaky without this).
+    await page.waitForTimeout(600);
     // Mid-play gameplay shot: deep-link plot 1, plant + water once so
     // a sprout stands with the HUD up.
     await page.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -129,7 +133,7 @@ try {
       // Let the capture settle before navigating: a goto racing a
       // Firefox screenshot aborts the capture and logs
       // "Navigated away from page" on the page console.
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(600);
       // Late game: plot 12 mid-play, autopilot ~10 turns in.
       await page.goto(`http://127.0.0.1:${port}/?plot=12`, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
@@ -138,7 +142,7 @@ try {
       await page.evaluate(() => window.__sunroot.autopilot(false));
       await page.waitForTimeout(300);
       await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `late-game-${size.name}.png`) });
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(600);
       // Fail state: plot 2 waited out past its first deadline.
       await page.goto(`http://127.0.0.1:${port}/?plot=2`, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
@@ -146,7 +150,7 @@ try {
       await page.waitForFunction(() => window.__sunroot.state.phase === 'gameover', null, { timeout: 10000 });
       await page.waitForTimeout(500);
       await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `fail-${size.name}.png`) });
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(600);
       // Harvest motion sequence: impact -> aftermath, 3 frames.
       await page.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
@@ -161,7 +165,7 @@ try {
       await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `motion-harvest-2-${size.name}.png`) });
       await page.waitForTimeout(300);
       await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `motion-harvest-3-${size.name}.png`) });
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(600);
     }
     console.log(`size-sweep: ${size.name} captured`);
     await context.close();
