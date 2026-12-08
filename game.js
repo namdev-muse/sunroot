@@ -39,7 +39,17 @@ let musicStep = 0;
 const audioState = { hasAudio: false, musicOn: false, musicPlaying: false };
 
 function ensureAudio() {
-  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+  if (audioCtx) {
+    if (audioCtx.state === 'suspended') {
+      // A resume can stay pending under autoplay policy (headless
+      // Firefox) and rejects when the page navigates — an uncaught
+      // rejection surfaces as a console error, so swallow it: the
+      // next gesture retries the resume.
+      const p = audioCtx.resume();
+      if (p && p.catch) p.catch(() => {});
+    }
+    return;
+  }
   try {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     masterGain = audioCtx.createGain();
@@ -559,7 +569,7 @@ function tryAct(action) {
       feel.particles.push({
         x: 0.5 + Math.random() * run.grid.cols, y: 0.5 + Math.random() * run.grid.rows,
         vx: 0.4 + Math.random() * 0.6, vy: -0.2 - Math.random() * 0.3,
-        t: 0, life: 0.6 + Math.random() * 0.4, color: '#e3c878',
+        t: 0, life: 0.6 + Math.random() * 0.4, color: '#d9a441', size: 7,
       });
     }
     feel.pops.push({ x: state.cursor.x + 0.5, y: state.cursor.y, text: 'WAITED', color: '#7a6a55', t: 0 });
@@ -738,7 +748,7 @@ function burst(gx, gy, color, n) {
     const sp = 0.5 + Math.random() * 2.5;
     feel.particles.push({
       x: gx, y: gy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
-      t: 0, life: 0.4 + Math.random() * 0.4, color,
+      t: 0, life: 0.4 + Math.random() * 0.4, color, size: 4,
     });
   }
   if (feel.particles.length > 400) feel.particles.splice(0, feel.particles.length - 400);
@@ -1094,21 +1104,32 @@ function draw(run, dt) {
   for (const p of feel.particles) {
     ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
     ctx.fillStyle = p.color;
-    ctx.fillRect(px(p.x) - 2, py(p.y) - 2, 4, 4);
+    const s = p.size || 4;
+    ctx.fillRect(px(p.x) - s / 2, py(p.y) - s / 2, s, s);
   }
   ctx.globalAlpha = 1;
 
   // Denial markers: a fading red X on the cell the denial named.
+  // A cream under-stroke carries it over rock and soil (live M3
+  // playtest note — the bare red X was pale and easy to miss).
   for (const d of feel.denials) {
     const k = 1 - d.t / 0.9;
     if (k <= 0) continue;
     ctx.globalAlpha = k;
-    ctx.strokeStyle = '#c94f5e';
-    ctx.lineWidth = Math.max(2, cell * 0.06);
-    ctx.lineCap = 'round';
     const cx0 = px(d.x);
     const cy0 = py(d.y);
     const m = cell * 0.22;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(247,239,221,0.95)';
+    ctx.lineWidth = Math.max(2, cell * 0.06) + 3;
+    ctx.beginPath();
+    ctx.moveTo(cx0 + m, cy0 + m);
+    ctx.lineTo(cx0 + cell - m, cy0 + cell - m);
+    ctx.moveTo(cx0 + cell - m, cy0 + m);
+    ctx.lineTo(cx0 + m, cy0 + cell - m);
+    ctx.stroke();
+    ctx.strokeStyle = '#a93242';
+    ctx.lineWidth = Math.max(2, cell * 0.06);
     ctx.beginPath();
     ctx.moveTo(cx0 + m, cy0 + m);
     ctx.lineTo(cx0 + cell - m, cy0 + cell - m);
@@ -1123,6 +1144,12 @@ function draw(run, dt) {
   ctx.textAlign = 'center';
   for (const pop of feel.pops) {
     ctx.globalAlpha = Math.max(0, 1 - pop.t / 0.9);
+    // A cream halo behind the words: the pops sit over dark soil
+    // and sage hills, where flat terracotta/green text washes out
+    // (live M3 playtest note — the pops were easy to miss).
+    ctx.lineWidth = Math.max(3, cell * 0.07);
+    ctx.strokeStyle = 'rgba(247,239,221,0.95)';
+    ctx.strokeText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
     ctx.fillStyle = pop.color || '#9a4a2c';
     ctx.fillText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
   }
