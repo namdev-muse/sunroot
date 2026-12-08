@@ -170,6 +170,13 @@ function toast(msg, ms = 2200) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => el.classList.add('hidden'), ms);
 }
+// A successful act supersedes any stale toast (e.g. a denial from a
+// tool re-click at a hover-moved cursor) — never let a denial message
+// linger past the act that followed it (live L1 playtest, M1 deploy).
+function hideToast() {
+  $('hud-toast').classList.add('hidden');
+  clearTimeout(toast._t);
+}
 function clearTransient() {
   $('hud-toast').classList.add('hidden');
   clearTimeout(toast._t);
@@ -442,6 +449,7 @@ function tryAct(action) {
     return false;
   }
   const ev = run.lastEvent;
+  hideToast();
   if (ev && ev.type === 'plant') {
     feel.fxCounts.plant++;
     sfx.plant();
