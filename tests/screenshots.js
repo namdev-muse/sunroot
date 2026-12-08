@@ -1,9 +1,12 @@
-// Sunroot v0.2.0 — size sweep screenshots.
+// Sunroot v0.3.0 — size sweep screenshots.
 // Serves the game dir over local HTTP and captures the menu + gameplay at
 // 1280x720, 2560x1080 and 1080x2340 (portrait), plus the complete screen
-// and plot select at 1280x720. Inspect every shot by eye: no clipped or
-// overlapping elements, no cut-off text, HUD fits. The 1280x720 menu +
-// gameplay shots are also copied to docs/screenshots/ for the README.
+// and plot select at 1280x720. At 1280x720 it also captures a late-game
+// state (plot 12 mid-play), a fail state (plot 2 lost late), and a
+// three-frame harvest motion sequence (impact -> aftermath). Inspect
+// every shot by eye: no clipped or overlapping elements, no cut-off
+// text, HUD fits. The 1280x720 menu + gameplay shots are also copied
+// to docs/screenshots/ for the README.
 //
 // Run: node tests/screenshots.js (Firefox by default; PW_BROWSER=chromium
 // for the headless shell).
@@ -123,6 +126,42 @@ try {
       await page.waitForFunction(() => !document.getElementById('plots').classList.contains('hidden'), null, { timeout: 5000 });
       await page.waitForTimeout(1500);
       await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `plots-${size.name}.png`) });
+      // Let the capture settle before navigating: a goto racing a
+      // Firefox screenshot aborts the capture and logs
+      // "Navigated away from page" on the page console.
+      await page.waitForTimeout(400);
+      // Late game: plot 12 mid-play, autopilot ~10 turns in.
+      await page.goto(`http://127.0.0.1:${port}/?plot=12`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+      await page.evaluate(() => window.__sunroot.autopilot(true));
+      await page.waitForTimeout(4500);
+      await page.evaluate(() => window.__sunroot.autopilot(false));
+      await page.waitForTimeout(300);
+      await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `late-game-${size.name}.png`) });
+      await page.waitForTimeout(400);
+      // Fail state: plot 2 waited out past its first deadline.
+      await page.goto(`http://127.0.0.1:${port}/?plot=2`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+      for (let i = 0; i < 6; i++) await page.evaluate(() => window.__sunroot.act({ type: 'wait' }));
+      await page.waitForFunction(() => window.__sunroot.state.phase === 'gameover', null, { timeout: 10000 });
+      await page.waitForTimeout(500);
+      await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `fail-${size.name}.png`) });
+      await page.waitForTimeout(400);
+      // Harvest motion sequence: impact -> aftermath, 3 frames.
+      await page.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+      await page.evaluate(() => {
+        window.__sunroot.act({ type: 'plant', crop: 'radish', x: 0, y: 0 });
+        window.__sunroot.act({ type: 'water', x: 0, y: 0 });
+        window.__sunroot.act({ type: 'water', x: 0, y: 0 });
+        window.__sunroot.act({ type: 'harvest', x: 0, y: 0 });
+      });
+      await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `motion-harvest-1-${size.name}.png`) });
+      await page.waitForTimeout(200);
+      await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `motion-harvest-2-${size.name}.png`) });
+      await page.waitForTimeout(300);
+      await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `motion-harvest-3-${size.name}.png`) });
+      await page.waitForTimeout(400);
     }
     console.log(`size-sweep: ${size.name} captured`);
     await context.close();

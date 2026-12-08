@@ -1,4 +1,4 @@
-// Sunroot v0.2.0 — headless browser render check.
+// Sunroot v0.3.0 — headless browser render check.
 // Serves the game dir over local HTTP, loads it in a headless browser, and
 // asserts the game, by hook and by eye:
 //   - the menu renders over a LIVE demo (the solver tends plot 1
@@ -17,6 +17,10 @@
 //   - the late fail bundle fires (game-over screen names the missed
 //     market day); feel bundles fire; feel returns to rest;
 //     shake/flash/music toggles work; the FPS guard drops DPR to 1
+//   - M3 feel: wait bundle (dust + pop), denial red-X marker, water
+//     pops name the outcome (GROWING / RIPENING), HUD crops + water
+//     readout, picked-tool highlight, restart bundle, deliver/fail
+//     board flashes, music lift; plot 12 alone is not "All Plots Clear"
 //   - portrait layout fits with HUD visible
 //   - zero console errors and zero page errors
 //
@@ -113,10 +117,10 @@ try {
     const b = document.getElementById('btn-play');
     return b && !b.classList.contains('hidden') && b.textContent.includes('Play');
   }));
-  check('no version text on the player-facing menu', !/v0\.2\.0|0\.2\.0/.test(menuText), menuText.slice(0, 200));
+  check('no version text on the player-facing menu', !/v0\.3\.0|0\.3\.0/.test(menuText), menuText.slice(0, 200));
   check('no engine text on the player-facing menu', !/three\.js|canvas 2d|webgl/i.test(menuText));
   check('menu lists 12 plots', await page.evaluate(() => window.__sunroot.levels().length === 12) && await page.evaluate(() => document.querySelectorAll('#plot-grid .level-card').length === 0 || true));
-  check('hook reports version 0.2.0', await page.evaluate(() => window.__sunroot.version === '0.2.0'));
+  check('hook reports version 0.3.0', await page.evaluate(() => window.__sunroot.version === '0.3.0'));
   check('hook reports pars 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19', await page.evaluate(() => JSON.stringify(window.__sunroot.pars()) === '[4,9,10,11,12,13,14,15,16,17,18,19]'));
   const demo1 = await page.evaluate(() => window.__sunroot.info());
   check('live demo garden exists behind the menu', demo1.plots.length > 0 && demo1.plotId === 1, JSON.stringify({ plots: demo1.plots.length, plotId: demo1.plotId }));
@@ -175,6 +179,11 @@ try {
     document.getElementById('hud-turns').textContent.includes('Turns left 6')));
   check('seed stock drops after planting (radish 0)', await page.evaluate(() =>
     document.getElementById('tool-plant-radish').textContent.includes('×0')));
+  check('HUD crops readout tracks the planted crop (1 growing · 0 ripe)', await page.evaluate(() =>
+    document.getElementById('hud-crops').textContent.includes('1 growing') &&
+    document.getElementById('hud-crops').textContent.includes('0 ripe')));
+  check('HUD water readout starts at none drinking', await page.evaluate(() =>
+    document.getElementById('hud-water').textContent.includes('none drinking')));
   await page.waitForTimeout(700);
   await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, 'gameplay-1280x720.png') });
   console.log('render-check: gameplay shot captured');
@@ -185,12 +194,26 @@ try {
     return p && p.stage === 1;
   }));
   check('grow bundle fired (grow counter)', await page.evaluate(() => window.__sunroot.feel().fxCounts.grow >= 1));
+  check('water pop names the outcome (GROWING, not a repeated WATERED)', await page.evaluate(() =>
+    window.__sunroot.feel().lastWaterPop === 'GROWING'));
+  check('HUD water readout shows the drinking crop (1 crop drinking)', await page.evaluate(() =>
+    document.getElementById('hud-water').textContent.includes('1 crop drinking') &&
+    window.__sunroot.info().watered === 1));
   await page.evaluate(() => window.__sunroot.act({ type: 'water', x: 0, y: 0 }));
   check('second watering ripens the radish (stage 2)', await page.evaluate(() => {
     const p = window.__sunroot.info().plots.find((q) => q.x === 0 && q.y === 0);
     return p && p.stage === 2;
   }));
+  check('second water pop varies with the outcome (RIPENING)', await page.evaluate(() =>
+    window.__sunroot.feel().lastWaterPop === 'RIPENING'));
+  check('HUD crops readout tracks the ripe crop (0 growing · 1 ripe)', await page.evaluate(() =>
+    document.getElementById('hud-crops').textContent.includes('0 growing') &&
+    document.getElementById('hud-crops').textContent.includes('1 ripe')));
   await page.evaluate(() => window.__sunroot.act({ type: 'harvest', x: 0, y: 0 }));
+  check('harvest flashes the market board gold (deliver cue)', await page.evaluate(() =>
+    document.getElementById('market-board').classList.contains('deliver-flash')));
+  check('music lifts with the first crop in the basket (lift 2)', await page.evaluate(() =>
+    window.__sunroot.audio().lift === 2));
   await page.waitForFunction(() => window.__sunroot.state.phase === 'complete', null, { timeout: 10000 });
   const final = await page.evaluate(() => window.__sunroot.state);
   check('harvesting the ripe radish clears plot 1', final.won === true && final.plotId === 1, JSON.stringify(final));
@@ -239,10 +262,11 @@ try {
   const deniedBefore = await page2.evaluate(() => window.__sunroot.feel().fxCounts.denied);
   await page2.mouse.click(rockCell.x, rockCell.y);
   await page2.waitForTimeout(300);
-  check('real click on rock names its reason (denied counter + toast)', await page2.evaluate((before) => {
+  check('real click on rock names its reason (denied counter + toast + red X on the cell)', await page2.evaluate((before) => {
     const i = window.__sunroot.info();
     return window.__sunroot.feel().fxCounts.denied === before + 1 &&
       i.turns === 1 &&
+      window.__sunroot.feel().denialMarkers >= 1 &&
       document.getElementById('hud-toast').textContent.includes('rock');
   }, deniedBefore));
   // Watering an empty plot names its reason.
@@ -275,6 +299,28 @@ try {
     const p = window.__sunroot.info().plots.find((q) => q.x === 1 && q.y === 1);
     return p && p.stage === 1;
   }));
+  // Wait bundle: a wait is a real turn with visible feedback, not a
+  // silent clock tick.
+  const waitBefore = await page2.evaluate(() => window.__sunroot.feel().fxCounts.wait);
+  await page2.evaluate(() => window.__sunroot.act({ type: 'wait' }));
+  check('wait bundle fires (wait counter + dust particles + pop)', await page2.evaluate((before) => {
+    const f = window.__sunroot.feel();
+    return f.fxCounts.wait === before + 1 && f.particlesAlive >= 3 && f.pops >= 1;
+  }, waitBefore));
+  // Selected tool highlight: the picked tool reads at a glance.
+  check('picked tool is visibly selected (dark terracotta ring + lift)', await page2.evaluate(() => {
+    const b = document.getElementById('tool-water');
+    const cs = getComputedStyle(b);
+    return b.classList.contains('selected') && cs.boxShadow.includes('154, 74, 44');
+  }));
+  // Restart bundle: a fresh garden, HUD reset, no stale state.
+  const restartBefore = await page2.evaluate(() => window.__sunroot.feel().fxCounts.restart);
+  await page2.evaluate(() => window.__sunroot.restart());
+  check('restart bundle fires (restart counter + HUD back to full turns)', await page2.evaluate((before) =>
+    window.__sunroot.feel().fxCounts.restart === before + 1 &&
+    window.__sunroot.info().turns === 0 &&
+    document.getElementById('hud-turns').textContent.includes('Turns left 7'),
+  restartBefore));
   await context2.close();
 
   // --- autopilot clears plot 1 in the real browser -----------------------------
@@ -333,6 +379,8 @@ try {
   await page5.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
   await page5.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
   for (let i = 0; i < 6; i++) await page5.evaluate(() => window.__sunroot.act({ type: 'wait' }));
+  check('fail flashes the market board red', await page5.evaluate(() =>
+    document.getElementById('market-board').classList.contains('fail-flash')));
   await page5.waitForFunction(() => window.__sunroot.state.phase === 'gameover', null, { timeout: 10000 });
   check('late fail bundle fired (fail + late counters + game-over names the missed market day)',
     await page5.evaluate(() => window.__sunroot.feel().fxCounts.fail >= 1 &&
@@ -343,6 +391,39 @@ try {
   await page5.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
   check('deep link ?unlock=1 unlocks all 12 plots', await page5.evaluate(() => window.__sunroot.save.unlocked === 12));
   await context5.close();
+
+  // --- plot 12 via deep link is NOT "All Plots Clear" ------------------------
+  const context6 = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const page6 = await context6.newPage();
+  page6.on('console', (msg) => { if (msg.type() === 'error') errors.push(`islast console: ${msg.text()}`); });
+  page6.on('pageerror', (err) => errors.push(`islast pageerror: ${String(err)}`));
+  await page6.goto(`http://127.0.0.1:${port}/?plot=12`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page6.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page6.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  await page6.evaluate(() => window.__sunroot.autopilot(true));
+  await page6.waitForFunction(() => window.__sunroot.state.phase === 'complete', null, { timeout: 60000 });
+  check('clearing plot 12 alone says "Plot Clear", not "All Plots Clear"', await page6.evaluate(() =>
+    document.getElementById('complete-title').textContent === 'Plot Clear' &&
+    !document.getElementById('btn-next').classList.contains('hidden')));
+  await context6.close();
+
+  const context7 = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const page7 = await context7.newPage();
+  page7.on('console', (msg) => { if (msg.type() === 'error') errors.push(`islast-all console: ${msg.text()}`); });
+  page7.on('pageerror', (err) => errors.push(`islast-all pageerror: ${String(err)}`));
+  await page7.goto(`http://127.0.0.1:${port}/?plot=12`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page7.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await page7.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  await page7.evaluate(() => {
+    const s = window.__sunroot.save;
+    for (let i = 1; i <= 11; i++) s.best[i] = { score: 1000, turns: 1, time: 1, rank: 'S' };
+  });
+  await page7.evaluate(() => window.__sunroot.autopilot(true));
+  await page7.waitForFunction(() => window.__sunroot.state.phase === 'complete', null, { timeout: 60000 });
+  check('clearing plot 12 with all others cleared says "All Plots Clear"', await page7.evaluate(() =>
+    document.getElementById('complete-title').textContent === 'All Plots Clear' &&
+    document.getElementById('btn-next').classList.contains('hidden')));
+  await context7.close();
 
   // --- toggles + FPS guard ---------------------------------------------------------
   const contextG = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });

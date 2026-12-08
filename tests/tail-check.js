@@ -1,4 +1,4 @@
-// Sunroot v0.2.0 — tail check: the short deep-link / a11y /
+// Sunroot v0.3.0 — tail check: the short deep-link / a11y /
 // portrait / HUD-overflow tail of render-check.js, split out so it
 // runs in ~2 minutes on its own. (Long swiftshader sessions stall on
 // fresh-page boots / repeat navigations, so the tail proves in
@@ -180,6 +180,9 @@ try {
   await wide.evaluate(() => window.__sunroot.startPlot(3));
   await wide.waitForTimeout(1200);
   check('1280x720 HUD overflows inside the viewport (2-order board wraps)', await wide.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  check('HUD tracks crops + water (M3 readout)', await wide.evaluate(() =>
+    document.getElementById('hud-crops').textContent.includes('Crops') &&
+    document.getElementById('hud-water').textContent.includes('Water')));
   check('market board does not cover the Pause button', await wide.evaluate(() => {
     const board = document.getElementById('market-board').getBoundingClientRect();
     const pause = document.getElementById('btn-pause').getBoundingClientRect();

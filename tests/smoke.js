@@ -1,4 +1,4 @@
-// Sunroot v0.2.0 — smoke tests for the pure sim (physics.js).
+// Sunroot v0.3.0 — smoke tests for the pure sim (physics.js).
 // Run: node tests/smoke.js
 import {
   VERSION, LEVELS, TOTAL_PLOTS, CROPS, levelById, parseLevel,
@@ -14,7 +14,7 @@ function check(name, cond, extra) {
 }
 
 console.log('smoke: Sunroot ' + VERSION);
-check('version is 0.2.0', VERSION === '0.2.0', VERSION);
+check('version is 0.3.0', VERSION === '0.3.0', VERSION);
 check('12 levels defined', LEVELS.length === 12);
 check('12 terrace plates (all 12 playable)', TOTAL_PLOTS === 12);
 
@@ -157,6 +157,22 @@ check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16
   act(run, { type: 'wait' });
   act(run, { type: 'wait' });
   check('budget exhaustion loses with named reason', run.phase === 'lost' && run.failReason === 'budget', `phase=${run.phase} fail=${run.failReason} turn=${run.turn}`);
+}
+
+{
+  // Frost: a synthetic level whose frost comes before any deadline,
+  // so the frost — not the deadline or the budget — ends it.
+  const level = {
+    id: 91, name: 'Frost Test', hint: '', rows: ['...', '...'],
+    seeds: { radish: 1, carrot: 0, pumpkin: 0 },
+    orders: [{ crop: 'radish', deadline: 99 }],
+    budget: 9, par: 4, frostTurn: 3,
+  };
+  const run = createRun(level);
+  act(run, { type: 'wait' });
+  act(run, { type: 'wait' });
+  act(run, { type: 'wait' });
+  check('frost loses with named reason', run.phase === 'lost' && run.failReason === 'frost', `phase=${run.phase} fail=${run.failReason} turn=${run.turn}`);
 }
 
 // --- ranks -------------------------------------------------------------------
