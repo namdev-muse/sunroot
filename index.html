@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sunroot — 2D Terraced-Garden Puzzle</title>
+<meta name="description" content="Sunroot — tend a terraced hillside garden: plant, water and harvest each crop to its market order before the frost.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+
+<div id="hud" class="hidden">
+  <div class="hud-left">
+    <div id="hud-plot">Plot 1: First Furrow</div>
+    <div id="hud-orders">Orders 0/1</div>
+  </div>
+  <div class="hud-center">
+    <div id="hud-turns">Turns left 7</div>
+    <div id="hud-turns-bar"><div id="hud-turns-fill"></div></div>
+  </div>
+  <div class="hud-right">
+    <div id="hud-time">Time 0:00</div>
+    <div id="hud-score">Score 0</div>
+    <button id="btn-pause" type="button">Pause</button>
+  </div>
+  <div id="hud-toast" class="hidden" role="status"></div>
+</div>
+
+<div id="market-board" class="hidden" aria-label="Market board">
+  <div class="board-title">Market Board</div>
+  <div id="board-orders"></div>
+  <div id="board-basket">Basket: empty</div>
+</div>
+
+<div id="tool-bar" class="hidden">
+  <div class="tool-group" role="group" aria-label="Seed packets">
+    <button id="tool-plant-radish" class="seed-packet radish" type="button" aria-label="Plant radish"><span class="packet-crop">Radish</span><span class="packet-count">×1</span></button>
+    <button id="tool-plant-carrot" class="seed-packet carrot" type="button" aria-label="Plant carrot"><span class="packet-crop">Carrot</span><span class="packet-count">×0</span></button>
+    <button id="tool-plant-pumpkin" class="seed-packet pumpkin" type="button" aria-label="Plant pumpkin"><span class="packet-crop">Pumpkin</span><span class="packet-count">×1</span></button>
+  </div>
+  <button id="tool-water" type="button" aria-label="Water a crop">Water</button>
+  <button id="tool-harvest" type="button" aria-label="Harvest a ripe crop">Harvest</button>
+  <button id="tool-wait" type="button" aria-label="Wait one turn">Wait</button>
+  <div id="tool-readout" class="tool-readout">Pick a tool, then click a plot — or click the picked tool again to act at the cursor.</div>
+</div>
+
+<div id="menu" class="screen">
+  <div class="panel">
+    <h1 class="title">SUN<span>ROOT</span></h1>
+    <p class="tagline">Tend the terrace. Plant, water, harvest — every crop to its market order before the frost.</p>
+    <button id="btn-play" class="primary" type="button">Play</button>
+    <button id="btn-plots" type="button">Plots</button>
+    <button id="btn-howto" type="button">How to Play</button>
+    <button id="btn-settings" type="button">Settings</button>
+    <p id="menu-best" class="note"></p>
+    <div class="locked-slots">
+      <span class="locked-slot" title="Water runs downhill through channels — coming in M4">? Water Flow</span>
+      <span class="locked-slot" title="The frost takes unharvested crops — coming in M4">? Frost</span>
+    </div>
+  </div>
+</div>
+
+<div id="plots" class="screen hidden">
+  <div class="panel wide">
+    <h2>Plots</h2>
+    <div id="plot-grid"></div>
+    <button id="btn-plots-back" type="button">Back</button>
+  </div>
+</div>
+
+<div id="howto" class="screen hidden">
+  <div class="panel wide">
+    <h2>How to Play</h2>
+    <p>One action per turn: <strong>plant</strong> a seed in an empty soil plot, <strong>water</strong> a crop, <strong>harvest</strong> a ripe crop, or <strong>wait</strong>. After your action the garden advances one turn — watered crops grow one stage, the sun moves, the market clock ticks.</p>
+    <p>Harvest <strong>every ordered crop</strong> on the market board inside the turn budget. Each order has a deadline — a crop harvested after its deadline is lost. Radishes need 2 watered turns, carrots 3, pumpkins 4.</p>
+    <p>A denied tap costs nothing and always names the reason — planting on rock, watering an empty plot, harvesting an unripe crop, planting with no seeds left. There is <strong>no suggested plot</strong>: reading the garden is the skill. Restart is instant — failure is cheap.</p>
+    <p>Score rewards clearing, crops harvested, and turns spare. Best score and rank are saved per plot: <strong>S</strong> within 1 turn of par · <strong>A</strong> within 4 · <strong>B</strong> any other clear.</p>
+    <p>Keyboard: <strong>1</strong> plant · <strong>2</strong> water · <strong>3</strong> harvest · <strong>Q</strong> change seed · arrows / WASD move the cursor · <strong>Enter</strong> act at the cursor · <strong>Space</strong> wait · <strong>R</strong> restart · <strong>P</strong> pause · <strong>M</strong> mute. Mouse: pick a tool, then click a plot.</p>
+    <h3>Later in the season</h3>
+    <p class="note">Two systems are seeded in the garden and locked for now — <strong>? Water Flow</strong> (water runs downhill through channels and feeds their plots) and <strong>? Frost</strong> (unharvested crops are lost when the frost comes). They arrive in M4.</p>
+    <button id="btn-howto-back" type="button">Back</button>
+  </div>
+</div>
+
+<div id="settings" class="screen hidden">
+  <div class="panel wide">
+    <h2>Settings</h2>
+    <label>Volume <input id="set-volume" type="range" min="0" max="100" value="80"></label>
+    <label>Screen shake <input id="set-shake" type="range" min="0" max="100" value="100"></label>
+    <label><input id="set-music" type="checkbox" checked> Music</label>
+    <label><input id="set-sfx" type="checkbox" checked> Sound effects</label>
+    <label><input id="set-flash" type="checkbox" checked> Flashing effects</label>
+    <label><input id="set-textlarge" type="checkbox"> Large text</label>
+    <label><input id="set-contrast" type="checkbox"> High contrast</label>
+    <p id="perf-readout" class="note"></p>
+    <button id="btn-settings-back" type="button">Back</button>
+  </div>
+</div>
+
+<div id="pause" class="screen hidden">
+  <div class="panel">
+    <h2>Paused</h2>
+    <button id="btn-resume" class="primary" type="button">Resume</button>
+    <button id="btn-restart" type="button">Restart Plot</button>
+    <button id="btn-quit" type="button">Quit to Menu</button>
+  </div>
+</div>
+
+<div id="complete" class="screen hidden">
+  <div class="panel">
+    <h2 id="complete-title">Plot Clear</h2>
+    <p id="complete-rank">RANK S</p>
+    <p id="complete-score">Score 0</p>
+    <p id="complete-detail" class="note"></p>
+    <p id="complete-parts" class="note"></p>
+    <p class="complete-ranks note">S within 1 turn of par · A within 4 · B any other clear</p>
+    <button id="btn-next" class="primary" type="button">Next Plot</button>
+    <button id="btn-complete-menu" type="button">Menu</button>
+  </div>
+</div>
+
+<div id="gameover" class="screen hidden">
+  <div class="panel">
+    <h2 id="gameover-title">Out of Turns</h2>
+    <p id="gameover-detail" class="note"></p>
+    <button id="btn-retry" class="primary" type="button">Try Again</button>
+    <button id="btn-gameover-menu" type="button">Menu</button>
+  </div>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>

@@ -1,0 +1,1203 @@
+// Sunroot v0.1.0 — game shell (Canvas 2D rendering, screens, feel).
+// Pure sim lives in physics.js; this file owns presentation + input.
+import {
+  VERSION, LEVELS, TOTAL_PLOTS, CROPS, CROP_ORDER, levelById,
+  startRun, act, solveFromRun, rankFor, ordersDone, parseLevel,
+} from './physics.js';
+
+const SAVE_KEY = 'sunroot-save-v1';
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+function defaultSave() {
+  return {
+    version: 1,
+    best: {},
+    unlocked: 1,
+    settings: { volume: 0.8, shake: 1, music: true, sfx: true, flash: true, muted: false, textSize: 'normal', contrast: false },
+  };
+}
+function loadSave() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return defaultSave();
+    const s = JSON.parse(raw);
+    const d = defaultSave();
+    return { ...d, ...s, settings: { ...d.settings, ...(s.settings || {}) } };
+  } catch { return defaultSave(); }
+}
+const save = loadSave();
+function persist() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* private mode */ }
+}
+
+// ------------------------------------------------------------------ audio
+let audioCtx = null;
+let masterGain = null;
+let musicTimer = null;
+let musicStep = 0;
+const audioState = { hasAudio: false, musicOn: false, musicPlaying: false };
+
+function ensureAudio() {
+  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = save.settings.muted ? 0 : save.settings.volume;
+    masterGain.connect(audioCtx.destination);
+    audioState.hasAudio = true;
+  } catch { audioCtx = null; }
+}
+function tone(freq, dur, type = 'sine', vol = 0.2, when = 0, slideTo = null) {
+  if (!audioCtx || !save.settings.sfx || save.settings.muted) return;
+  const t = audioCtx.currentTime + when;
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.connect(g); g.connect(masterGain);
+  osc.start(t); osc.stop(t + dur + 0.05);
+}
+const sfx = {
+  tick() { tone(1200, 0.05, 'square', 0.06); },
+  plant() { tone(180, 0.12, 'sine', 0.22, 0, 90); tone(660, 0.1, 'sine', 0.12, 0.05, 990); },
+  water() { tone(880, 0.09, 'sine', 0.14, 0, 660); tone(1100, 0.09, 'sine', 0.12, 0.07, 880); tone(1320, 0.1, 'sine', 0.1, 0.14, 990); },
+  grow() { tone(520, 0.1, 'triangle', 0.1, 0, 780); },
+  harvest() { tone(784, 0.14, 'triangle', 0.2); tone(1047, 0.18, 'triangle', 0.16, 0.07); },
+  denied() { tone(160, 0.16, 'sawtooth', 0.16); },
+  wait() { tone(440, 0.07, 'sine', 0.08); },
+  win() { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.22, 'triangle', 0.2, i * 0.09)); },
+  lose() { tone(220, 0.3, 'sawtooth', 0.18); tone(147, 0.4, 'sawtooth', 0.16, 0.12); },
+};
+const CHORDS = [[220, 261.6, 329.6], [174.6, 220, 261.6], [196, 246.9, 293.7], [146.8, 220, 293.7]];
+function musicLift() {
+  // Generative music lifts with crops harvested: base octave, +1
+  // with one crop in the basket, +2 with two or more.
+  const run = state.run || state.demoRun;
+  const harvested = run ? run.harvested : 0;
+  return harvested === 0 ? 1 : harvested === 1 ? 2 : 3;
+}
+function musicTick() {
+  if (!audioCtx || !save.settings.music || save.settings.muted) return;
+  const chord = CHORDS[Math.floor(musicStep / 4) % CHORDS.length];
+  const lift = musicLift();
+  const note = chord[musicStep % chord.length] * lift;
+  const t = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = note;
+  g.gain.setValueAtTime(0.05, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+  osc.connect(g); g.connect(masterGain);
+  osc.start(t); osc.stop(t + 0.55);
+  musicStep++;
+}
+function setMusic(on) {
+  save.settings.music = on;
+  audioState.musicOn = on;
+  if (on && audioCtx && !musicTimer) {
+    musicTimer = setInterval(musicTick, 300);
+    audioState.musicPlaying = true;
+  } else if (!on && musicTimer) {
+    clearInterval(musicTimer);
+    musicTimer = null;
+    audioState.musicPlaying = false;
+  }
+  persist();
+}
+
+// ------------------------------------------------------------------ state
+const state = {
+  phase: 'menu', // menu | plots | howto | settings | playing | pause | complete | gameover
+  plotId: 1,
+  run: null,
+  demoRun: null,
+  demoPlot: 1,
+  demoTimer: 0,
+  autopilot: false,
+  autopilotTimer: 0,
+  autopilotPath: [],
+  done: false,
+  won: false,
+  sessionUnlock: false,
+  elapsed: 0,
+  tool: 'plant', // 'plant' | 'water' | 'harvest' | null
+  plantCrop: 'radish',
+  cursor: { x: 0, y: 0 },
+  hover: null, // {x, y} cell under the mouse, or null
+};
+const feel = {
+  trauma: 0, timeScale: 1, slowMoT: 0, hitStopT: 0,
+  flashT: 0, flashMax: 0, flashColor: '255,255,255', zoomT: 0,
+  particles: [], pops: [], shockwaves: [],
+  growPops: [], // {x, y, t} — leaf burst anchors for crops that just grew
+  fxCounts: { plant: 0, water: 0, harvest: 0, wait: 0, denied: 0, win: 0, fail: 0, late: 0, frost: 0, grow: 0 },
+};
+let dprCap = 2;
+let fpsLowT = 0;
+let fpsFrames = 0;
+let fpsTime = 0;
+let fpsShown = 0;
+
+const $ = (id) => document.getElementById(id);
+const screens = ['menu', 'plots', 'howto', 'settings', 'pause', 'complete', 'gameover'];
+function showScreen(name) {
+  for (const s of screens) $(s).classList.toggle('hidden', s !== name);
+  $('hud').classList.toggle('hidden', !(name === null || state.phase === 'playing' || state.phase === 'pause'));
+  $('market-board').classList.toggle('hidden', !(name === null || state.phase === 'playing' || state.phase === 'pause'));
+  $('tool-bar').classList.toggle('hidden', !(name === null || state.phase === 'playing'));
+  if (name === 'menu') refreshMenu();
+  if (name === 'plots') refreshPlots();
+  const focusMap = { menu: 'btn-play', plots: null, howto: 'btn-howto-back', settings: 'btn-settings-back', pause: 'btn-resume', complete: 'btn-next', gameover: 'btn-retry' };
+  const f = focusMap[name];
+  if (f) { const el = $(f); if (el) el.focus(); }
+  if (name === 'plots') {
+    const first = document.querySelector('#plot-grid .level-card:not(:disabled)');
+    if (first) first.focus();
+    const panel = document.querySelector('#plots .panel');
+    if (panel) panel.scrollTop = 0;
+  }
+}
+
+function toast(msg, ms = 2200) {
+  const el = $('hud-toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add('hidden'), ms);
+}
+function clearTransient() {
+  $('hud-toast').classList.add('hidden');
+  clearTimeout(toast._t);
+  feel.pops.length = 0;
+}
+
+function refreshMenu() {
+  const cleared = Object.keys(save.best).length;
+  $('menu-best').textContent = cleared > 0 ? `${cleared} plot${cleared === 1 ? '' : 's'} cleared` : 'No plots cleared yet — Play starts Plot 1.';
+}
+function refreshPlots() {
+  const grid = $('plot-grid');
+  grid.innerHTML = '';
+  for (let id = 1; id <= TOTAL_PLOTS; id++) {
+    const level = levelById(id);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'level-card';
+    const locked = !level || (id > save.unlocked && !state.sessionUnlock);
+    b.disabled = locked;
+    if (locked) {
+      b.classList.add('locked');
+      b.innerHTML = `<span class="card-name">Plot ${id} — ?</span><span class="card-best">Locked</span>`;
+    } else {
+      const best = save.best[id];
+      b.innerHTML = `<span class="card-name">${id}. ${level.name}</span>` +
+        (best ? `<span class="card-best">Best ${best.score}</span><span class="card-rank rank-${best.rank}">RANK ${best.rank}</span>` :
+          '<span class="card-best">Not cleared</span>');
+      b.addEventListener('click', () => { sfx.tick(); startPlot(id); });
+      b.addEventListener('mouseenter', () => sfx.tick());
+    }
+    grid.appendChild(b);
+  }
+}
+
+// ------------------------------------------------------------------ run control
+function beginRun(run) {
+  state.run = run;
+  state.plotId = run.level.id;
+  state.phase = 'playing';
+  state.done = false;
+  state.won = false;
+  state.elapsed = 0;
+  state.autopilotPath = [];
+  state.autopilotTimer = 0;
+  state.cursor = { x: 0, y: 0 };
+  state.hover = null;
+  state.tool = 'plant';
+  state.plantCrop = firstCropWithSeeds(run) || 'radish';
+  clearTransient();
+  showScreen(null);
+  $('hud').classList.remove('hidden');
+  $('market-board').classList.remove('hidden');
+  $('tool-bar').classList.remove('hidden');
+  updateHud();
+  setTool(state.tool, state.plantCrop, true);
+  toast(run.level.hint, 3400);
+  if (save.settings.music) setMusic(true);
+}
+
+function firstCropWithSeeds(run) {
+  for (const c of CROP_ORDER) if ((run.seeds[c] || 0) > 0) return c;
+  return null;
+}
+
+function startPlot(id) {
+  ensureAudio();
+  if (!levelById(id)) return;
+  if (id > save.unlocked && !state.sessionUnlock) return;
+  const run = startRun(id);
+  if (!run) return;
+  beginRun(run);
+}
+
+function restartCurrent() {
+  startPlot(state.plotId);
+}
+
+const FAIL_TITLES = { late: 'Too Late', budget: 'Out of Turns', frost: 'Frost Took Them' };
+function endRun() {
+  const run = state.run;
+  if (!run) return;
+  state.done = true;
+  state.won = run.phase === 'won';
+  if (run.phase === 'won') {
+    const rank = rankFor(run);
+    const prev = save.best[run.level.id];
+    if (!prev || run.score > prev.score) {
+      save.best[run.level.id] = { score: run.score, turns: run.turn, time: Math.round(state.elapsed * 10) / 10, rank };
+    }
+    if (run.level.id >= save.unlocked) save.unlocked = Math.min(TOTAL_PLOTS, run.level.id + 1);
+    persist();
+    // Win bundle: hit-stop + slow-mo + flash + zoom + shockwave ring
+    // + gold bursts on every harvested order + the score as a pop.
+    feel.fxCounts.win++;
+    sfx.win();
+    feel.hitStopT = 0.12;
+    feel.slowMoT = 0.5;
+    feel.flashColor = '255,240,200';
+    feel.flashT = save.settings.flash ? 0.4 : 0;
+    feel.flashMax = 0.4;
+    feel.zoomT = 0.4;
+    for (const p of run.plots.values()) {
+      if (p.crop) burst(p.x + 0.5, p.y + 0.5, '#e3c878', 6);
+    }
+    feel.pops.push({ x: run.grid.cols / 2, y: 0.8, text: '+' + run.score, t: 0 });
+    setTimeout(() => {
+      if (state.phase !== 'playing' || state.run !== run) return;
+      state.phase = 'complete';
+      const isLast = run.level.id >= LEVELS.length;
+      $('complete-title').textContent = isLast ? 'All Plots Clear' : 'Plot Clear';
+      $('complete-rank').textContent = 'RANK ' + rank;
+      $('complete-rank').className = 'rank-' + rank;
+      $('complete-score').textContent = 'Score ' + run.score;
+      $('complete-detail').textContent = `${run.level.name} cleared in ${run.turn} turns (par ${run.level.par})`;
+      const parts = run.scoreParts;
+      $('complete-parts').textContent = parts
+        ? `Clear ${parts.clear} + Crops ${parts.crops} + Spare ${parts.spare} = ${run.score}`
+        : '';
+      $('btn-next').classList.toggle('hidden', isLast);
+      $('btn-next').disabled = isLast;
+      $('btn-next').textContent = 'Next Plot';
+      showScreen('complete');
+      if (isLast) $('btn-complete-menu').focus();
+    }, 1500);
+  } else {
+    // Fail bundle (late / budget / frost tiers).
+    feel.fxCounts.fail++;
+    if (run.failReason === 'late') feel.fxCounts.late++;
+    if (run.failReason === 'frost') feel.fxCounts.frost++;
+    sfx.lose();
+    feel.trauma = Math.min(1, feel.trauma + 0.6);
+    feel.flashColor = '201,79,94';
+    feel.flashT = save.settings.flash ? 0.35 : 0;
+    feel.flashMax = 0.35;
+    setTimeout(() => {
+      if (state.phase !== 'playing' || state.run !== run) return;
+      state.phase = 'gameover';
+      $('gameover-title').textContent = FAIL_TITLES[run.failReason] || 'Plot Failed';
+      const why = run.failReason === 'late' ? 'An order missed its market day.'
+        : run.failReason === 'frost' ? 'The frost took the standing crops.'
+        : 'No turns left.';
+      $('gameover-detail').textContent = `${run.level.name}: ${why} ${ordersDone(run)}/${run.level.orders.length} orders in ${run.turn} turns. Score ${run.score}.`;
+      $('btn-retry').textContent = 'Try Again';
+      showScreen('gameover');
+    }, 1200);
+  }
+}
+
+function quitToMenu() {
+  state.phase = 'menu';
+  state.run = null;
+  state.autopilot = false;
+  clearTransient();
+  showScreen('menu');
+}
+
+function formatTime(t) {
+  const s = Math.floor(t);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+function updateHud() {
+  const run = state.run;
+  if (!run) return;
+  $('hud-plot').textContent = `Plot ${run.level.id}: ${run.level.name}`;
+  $('hud-orders').textContent = `Orders ${ordersDone(run)}/${run.level.orders.length}`;
+  const left = run.level.budget - run.turn;
+  $('hud-turns').textContent = `Turns left ${left}`;
+  const fill = $('hud-turns-fill');
+  fill.style.width = `${Math.max(0, (left / run.level.budget) * 100)}%`;
+  fill.classList.toggle('low', left <= 2);
+  $('hud-time').textContent = `Time ${formatTime(state.elapsed)}`;
+  $('hud-score').textContent = `Score ${run.score}`;
+  // Seed packets.
+  for (const crop of CROP_ORDER) {
+    const el = $('tool-plant-' + crop);
+    const n = run.seeds[crop] || 0;
+    el.querySelector('.packet-count').textContent = '×' + n;
+    el.classList.toggle('empty', n === 0);
+  }
+  // Market board.
+  const board = $('board-orders');
+  board.innerHTML = '';
+  for (const o of run.orders) {
+    const row = document.createElement('div');
+    row.className = 'board-order' + (o.done ? ' done' : '');
+    const dueIn = o.deadline - run.turn;
+    const dueText = o.done ? '✓ done'
+      : dueIn <= 0 ? 'due now'
+      : `due in ${dueIn}`;
+    const dueClass = o.done ? '' : dueIn <= 0 ? 'due now' : dueIn <= 2 ? 'due urgent' : 'due';
+    row.innerHTML = `<span class="order-crop"><span class="crop-dot" style="background:${CROPS[o.crop].color}"></span>${CROPS[o.crop].name}</span>` +
+      `<span class="${dueClass}">${dueText}</span>`;
+    board.appendChild(row);
+  }
+  const basket = run.orders.filter((o) => o.done).map((o) => CROPS[o.crop].name);
+  $('board-basket').textContent = basket.length === 0 ? 'Basket: empty' : `Basket: ${basket.join(', ')}`;
+}
+
+// ------------------------------------------------------------------ input
+const DENIAL_TEXT = {
+  rock: 'Solid rock — nothing grows there.',
+  channel: 'That is the water channel — plant in soil.',
+  tree: 'The old tree stands there — plant in soil.',
+  off: 'Outside the garden.',
+  occupied: 'Something already grows there.',
+  seeds: (a) => `No ${CROPS[a.crop].name.toLowerCase()} seeds left.`,
+  empty: (a) => a.type === 'water' ? 'Nothing grows there to water.' : 'Nothing grows there to harvest.',
+  unripe: 'Not ripe yet — water it more.',
+  ripe: 'Already ripe — harvest it instead.',
+  'no-order': (a) => {
+    const run = state.run;
+    const plot = run && run.plots.get(a.x + ',' + a.y);
+    const name = plot && plot.crop ? CROPS[plot.crop].name : 'That crop';
+    return `${name} has no market order today.`;
+  },
+  none: 'Nothing to do.',
+};
+
+function denialMessage(reason, action) {
+  const m = DENIAL_TEXT[reason];
+  if (typeof m === 'function') return m(action);
+  return m || 'Nothing to do.';
+}
+
+function setTool(tool, crop, quiet) {
+  if (tool === 'plant' && crop) state.plantCrop = crop;
+  state.tool = tool;
+  $('tool-plant-radish').classList.toggle('selected', tool === 'plant' && state.plantCrop === 'radish');
+  $('tool-plant-carrot').classList.toggle('selected', tool === 'plant' && state.plantCrop === 'carrot');
+  $('tool-plant-pumpkin').classList.toggle('selected', tool === 'plant' && state.plantCrop === 'pumpkin');
+  $('tool-water').classList.toggle('selected', tool === 'water');
+  $('tool-harvest').classList.toggle('selected', tool === 'harvest');
+  const readout = $('tool-readout');
+  if (tool === 'plant') readout.textContent = `Planting ${CROPS[state.plantCrop].name} — click a soil plot. Q changes seed.`;
+  else if (tool === 'water') readout.textContent = 'Watering — click a growing crop.';
+  else if (tool === 'harvest') readout.textContent = 'Harvesting — click a ripe crop with a market order.';
+  else readout.textContent = 'Pick a tool, then click a plot — or click the picked tool again to act at the cursor.';
+  if (!quiet) sfx.tick();
+}
+
+function cycleCrop() {
+  const run = state.run;
+  if (!run) return;
+  const idx = CROP_ORDER.indexOf(state.plantCrop);
+  for (let i = 1; i <= CROP_ORDER.length; i++) {
+    const next = CROP_ORDER[(idx + i) % CROP_ORDER.length];
+    if ((run.seeds[next] || 0) > 0) { setTool('plant', next); return; }
+  }
+  toast('No seeds left to plant.');
+}
+
+function actionAtCursor() {
+  const { x, y } = state.cursor;
+  if (state.tool === 'plant') return { type: 'plant', crop: state.plantCrop, x, y };
+  if (state.tool === 'water') return { type: 'water', x, y };
+  if (state.tool === 'harvest') return { type: 'harvest', x, y };
+  return null;
+}
+
+function tryAct(action) {
+  const run = state.run;
+  if (!run || state.phase !== 'playing') return false;
+  const ok = act(run, action);
+  if (!ok) {
+    feel.fxCounts.denied++;
+    sfx.denied();
+    feel.trauma = Math.min(1, feel.trauma + 0.05);
+    toast(denialMessage(run.deniedReason, action));
+    return false;
+  }
+  const ev = run.lastEvent;
+  if (ev && ev.type === 'plant') {
+    feel.fxCounts.plant++;
+    sfx.plant();
+    feel.trauma = Math.min(1, feel.trauma + 0.08);
+    burst(ev.x + 0.5, ev.y + 0.5, '#6b4a2f', 8);
+    burst(ev.x + 0.5, ev.y + 0.5, '#7ba05b', 6);
+    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: 'PLANTED', t: 0 });
+  } else if (ev && ev.type === 'water') {
+    feel.fxCounts.water++;
+    sfx.water();
+    feel.trauma = Math.min(1, feel.trauma + 0.05);
+    burst(ev.x + 0.5, ev.y + 0.5, '#6fb7d9', 10);
+    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: 'WATERED', t: 0 });
+  } else if (ev && ev.type === 'harvest') {
+    feel.fxCounts.harvest++;
+    sfx.harvest();
+    feel.trauma = Math.min(1, feel.trauma + 0.12);
+    burst(ev.x + 0.5, ev.y + 0.5, '#e3c878', 18);
+    burst(ev.x + 0.5, ev.y + 0.5, CROPS[ev.crop].color, 10);
+    feel.shockwaves.push({ x: ev.x + 0.5, y: ev.y + 0.5, t: 0, life: 0.5 });
+    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: '+300', t: 0 });
+    toast(`${CROPS[ev.crop].name} to market — ${ordersDone(run)}/${run.level.orders.length} orders`);
+  } else if (ev && ev.type === 'wait') {
+    feel.fxCounts.wait++;
+    sfx.wait();
+  }
+  // Growth feedback: every crop that grew this turn pops a leaf
+  // burst where it stands, so the turn advance reads at a glance.
+  if (ev && ev.grew && ev.grew.length > 0) {
+    feel.fxCounts.grow += ev.grew.length;
+    sfx.grow();
+    for (const g of ev.grew) {
+      burst(g.x + 0.5, g.y + 0.5, '#7ba05b', 5);
+      feel.growPops.push({ x: g.x + 0.5, y: g.y + 0.5, t: 0 });
+    }
+  }
+  updateHud();
+  if (run.phase !== 'playing') endRun();
+  return true;
+}
+
+function tryActAtCursor() {
+  const a = actionAtCursor();
+  if (!a) { toast('Pick a tool first.'); return false; }
+  return tryAct(a);
+}
+
+window.addEventListener('keydown', (ev) => {
+  ensureAudio();
+  const k = ev.key;
+  if (k === 'm' || k === 'M') {
+    save.settings.muted = !save.settings.muted;
+    if (masterGain) masterGain.gain.value = save.settings.muted ? 0 : save.settings.volume;
+    persist();
+    return;
+  }
+  if (state.phase === 'playing') {
+    if (k === 'p' || k === 'P' || k === 'Escape') { pauseGame(); return; }
+    if (k === 'r' || k === 'R') { restartCurrent(); return; }
+    if (k === ' ') { ev.preventDefault(); if (!ev.repeat) tryAct({ type: 'wait' }); return; }
+    if (k === '1') { if (!ev.repeat) setTool('plant', state.plantCrop); return; }
+    if (k === '2') { if (!ev.repeat) setTool('water'); return; }
+    if (k === '3') { if (!ev.repeat) setTool('harvest'); return; }
+    if (k === 'q' || k === 'Q') { if (!ev.repeat) cycleCrop(); return; }
+    if (k === 'Enter') { ev.preventDefault(); if (!ev.repeat) tryActAtCursor(); return; }
+    const dirs = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1], A: [-1, 0], D: [1, 0], W: [0, -1], S: [0, 1] };
+    const d = dirs[k];
+    if (d) {
+      ev.preventDefault();
+      const run = state.run;
+      if (run) {
+        state.cursor.x = Math.max(0, Math.min(run.grid.cols - 1, state.cursor.x + d[0]));
+        state.cursor.y = Math.max(0, Math.min(run.grid.rows - 1, state.cursor.y + d[1]));
+      }
+    }
+  } else if (state.phase === 'pause' && (k === 'p' || k === 'P' || k === 'Escape' || k === 'Enter')) {
+    resumeGame();
+  } else if ((state.phase === 'plots' || state.phase === 'howto' || state.phase === 'settings') && k === 'Escape') {
+    state.phase = 'menu';
+    showScreen('menu');
+  }
+});
+
+function pauseGame() {
+  if (state.phase !== 'playing') return;
+  state.phase = 'pause';
+  showScreen('pause');
+}
+function resumeGame() {
+  if (state.phase !== 'pause') return;
+  state.phase = 'playing';
+  showScreen(null);
+  $('hud').classList.remove('hidden');
+  $('market-board').classList.remove('hidden');
+  $('tool-bar').classList.remove('hidden');
+}
+
+// Buttons (hover tick + press feedback via CSS).
+function bind(id, fn) {
+  const el = $(id);
+  el.addEventListener('click', () => { ensureAudio(); sfx.tick(); fn(); });
+  el.addEventListener('mouseenter', () => sfx.tick());
+}
+bind('btn-play', () => startPlot(Math.min(save.unlocked, LEVELS.length)));
+bind('btn-plots', () => { state.phase = 'plots'; showScreen('plots'); });
+bind('btn-howto', () => { state.phase = 'howto'; showScreen('howto'); });
+bind('btn-settings', () => { state.phase = 'settings'; showScreen('settings'); });
+bind('btn-plots-back', () => { state.phase = 'menu'; showScreen('menu'); });
+bind('btn-howto-back', () => { state.phase = 'menu'; showScreen('menu'); });
+bind('btn-settings-back', () => { state.phase = 'menu'; showScreen('menu'); });
+bind('btn-pause', () => pauseGame());
+bind('btn-resume', () => resumeGame());
+bind('btn-restart', () => restartCurrent());
+bind('btn-quit', () => quitToMenu());
+bind('btn-next', () => startPlot(Math.min(state.plotId + 1, LEVELS.length)));
+bind('btn-complete-menu', () => quitToMenu());
+bind('btn-retry', () => startPlot(state.plotId));
+bind('btn-gameover-menu', () => quitToMenu());
+// Tool buttons: pick the tool; clicking the picked tool again acts
+// at the cursor (Copperdeep M3 lesson — a tool that only selects
+// leaves the player guessing what to do next).
+function toolButton(id, tool, crop) {
+  const el = $(id);
+  el.addEventListener('click', () => {
+    ensureAudio();
+    if (state.phase !== 'playing') return;
+    if (state.tool === tool && (!crop || state.plantCrop === crop)) tryActAtCursor();
+    else setTool(tool, crop);
+  });
+  el.addEventListener('mouseenter', () => sfx.tick());
+}
+toolButton('tool-plant-radish', 'plant', 'radish');
+toolButton('tool-plant-carrot', 'plant', 'carrot');
+toolButton('tool-plant-pumpkin', 'plant', 'pumpkin');
+toolButton('tool-water', 'water');
+toolButton('tool-harvest', 'harvest');
+$('tool-wait').addEventListener('click', () => {
+  ensureAudio();
+  if (state.phase !== 'playing') return;
+  tryAct({ type: 'wait' });
+});
+$('tool-wait').addEventListener('mouseenter', () => sfx.tick());
+
+// Canvas pointer: hover moves the cursor; click acts with the
+// selected tool at the clicked cell.
+function canvasCell(ev) {
+  const rect = canvas.getBoundingClientRect();
+  const cx = (ev.clientX - rect.left) * (canvas.width / rect.width);
+  const cy = (ev.clientY - rect.top) * (canvas.height / rect.height);
+  const run = state.run || state.demoRun;
+  if (!run) return null;
+  const layout = computeLayout(run.level);
+  const gx = Math.floor((cx - layout.ox) / layout.cell);
+  const gy = Math.floor((cy - layout.oy) / layout.cell);
+  if (gx < 0 || gx >= run.grid.cols || gy < 0 || gy >= run.grid.rows) return null;
+  return { x: gx, y: gy };
+}
+canvas.addEventListener('mousemove', (ev) => {
+  const cell = canvasCell(ev);
+  if (cell) { state.hover = cell; state.cursor = { ...cell }; }
+});
+canvas.addEventListener('click', (ev) => {
+  ensureAudio();
+  if (state.phase !== 'playing') return;
+  const cell = canvasCell(ev);
+  if (!cell) return;
+  state.cursor = { ...cell };
+  const a = actionAtCursor();
+  if (a) tryAct(a);
+});
+
+// Settings wiring.
+function applySettings() {
+  const s = save.settings;
+  $('set-volume').value = Math.round(s.volume * 100);
+  $('set-shake').value = Math.round(s.shake * 100);
+  $('set-music').checked = s.music;
+  $('set-sfx').checked = s.sfx;
+  $('set-flash').checked = s.flash;
+  $('set-textlarge').checked = s.textSize === 'large';
+  $('set-contrast').checked = s.contrast;
+  document.body.classList.toggle('text-large', s.textSize === 'large');
+  document.body.classList.toggle('high-contrast', s.contrast);
+  if (masterGain) masterGain.gain.value = s.muted ? 0 : s.volume;
+}
+$('set-volume').addEventListener('input', (e) => { save.settings.volume = e.target.value / 100; applySettings(); persist(); });
+$('set-shake').addEventListener('input', (e) => { save.settings.shake = e.target.value / 100; persist(); });
+$('set-music').addEventListener('change', (e) => setMusic(e.target.checked));
+$('set-sfx').addEventListener('change', (e) => { save.settings.sfx = e.target.checked; persist(); });
+$('set-flash').addEventListener('change', (e) => { save.settings.flash = e.target.checked; persist(); });
+$('set-textlarge').addEventListener('change', (e) => { save.settings.textSize = e.target.checked ? 'large' : 'normal'; applySettings(); persist(); });
+$('set-contrast').addEventListener('change', (e) => { save.settings.contrast = !!e.target.checked; applySettings(); persist(); });
+
+// ------------------------------------------------------------------ particles
+function burst(gx, gy, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 0.5 + Math.random() * 2.5;
+    feel.particles.push({
+      x: gx, y: gy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      t: 0, life: 0.4 + Math.random() * 0.4, color,
+    });
+  }
+  if (feel.particles.length > 400) feel.particles.splice(0, feel.particles.length - 400);
+}
+
+// ------------------------------------------------------------------ layout + render
+function computeLayout(level) {
+  const W = canvas.width;
+  const H = canvas.height;
+  const portrait = H > W;
+  const dpr = canvas.width / Math.max(1, window.innerWidth);
+  const menuMode = state.phase === 'menu' || state.phase === 'plots' || state.phase === 'howto' || state.phase === 'settings';
+  const grid = parseLevel(level);
+  const topReserve = menuMode ? Math.round(H * 0.04)
+    : portrait ? Math.round(300 * dpr)
+    : Math.round(130 * dpr);
+  const bottomReserve = menuMode ? Math.round(H * 0.04)
+    : portrait ? Math.round(240 * dpr)
+    : Math.round(120 * dpr);
+  const rightReserve = (!menuMode && !portrait && W > 900 * dpr) ? Math.round(280 * dpr) : 0;
+  const cell = Math.max(20, Math.floor(Math.min(
+    (W - rightReserve) / (grid.cols + 1),
+    (H - topReserve - bottomReserve) / (grid.rows + 1.2),
+  )));
+  const gw = cell * grid.cols;
+  const gh = cell * grid.rows;
+  const ox = (W - rightReserve - gw) / 2;
+  const oy = topReserve + (H - topReserve - bottomReserve - gh) / 2;
+  return { cell, ox, oy, gw, gh, portrait, dpr };
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+}
+window.addEventListener('resize', resize);
+
+function drawCrop(gx, gy, crop, stage, cell, now, px, py) {
+  const cx = px(gx + 0.5);
+  const cy = py(gy + 0.5);
+  const s = cell / 60;
+  const def = CROPS[crop];
+  const ripe = stage >= def.need;
+  ctx.save();
+  ctx.translate(cx, cy);
+  // Ripe crops breathe gold.
+  if (ripe) {
+    const pulse = 1 + 0.08 * Math.sin(now * 4 + gx * 2 + gy);
+    ctx.strokeStyle = 'rgba(217,164,65,0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, cell * 0.36 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (crop === 'radish') {
+    // Leaves first, then the red bulb shouldering out of the soil.
+    ctx.strokeStyle = def.leaf;
+    ctx.lineWidth = 3 * s;
+    ctx.lineCap = 'round';
+    for (const [dx, len] of [[-0.14, 0.3], [0, 0.38], [0.14, 0.3]]) {
+      ctx.beginPath();
+      ctx.moveTo(dx * cell, -0.05 * cell);
+      ctx.quadraticCurveTo(dx * cell * 1.4, -len * cell, dx * cell * 1.8, (-len - 0.08) * cell);
+      ctx.stroke();
+    }
+    if (stage >= 1) {
+      ctx.fillStyle = '#c94f5e';
+      ctx.beginPath();
+      ctx.arc(0, 0.12 * cell, cell * (stage >= 2 ? 0.2 : 0.13), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath();
+      ctx.arc(-cell * 0.06, 0.06 * cell, cell * 0.05, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (crop === 'carrot') {
+    // Feathery leaves; the orange top shows as it ripens.
+    ctx.strokeStyle = def.leaf;
+    ctx.lineWidth = 2.5 * s;
+    ctx.lineCap = 'round';
+    for (let i = -2; i <= 2; i++) {
+      const spread = i * 0.09;
+      const len = 0.22 + (stage >= 2 ? 0.12 : 0) + (i === 0 ? 0.08 : 0);
+      ctx.beginPath();
+      ctx.moveTo(0, -0.02 * cell);
+      ctx.quadraticCurveTo(spread * cell, -len * cell * 0.6, spread * cell * 1.6, -len * cell);
+      ctx.stroke();
+    }
+    if (stage >= 2) {
+      ctx.fillStyle = '#e07b39';
+      ctx.beginPath();
+      ctx.moveTo(-cell * 0.12, 0.02 * cell);
+      ctx.quadraticCurveTo(0, (stage >= 3 ? 0.3 : 0.18) * cell, cell * 0.12, 0.02 * cell);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (crop === 'pumpkin') {
+    // Broad vine leaves; the fruit swells orange through the stages.
+    ctx.fillStyle = def.leaf;
+    for (const [dx, dy] of [[-0.2, -0.12], [0.2, -0.12], [0, -0.2]]) {
+      ctx.beginPath();
+      ctx.ellipse(dx * cell, dy * cell, cell * 0.13, cell * 0.09, dx * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (stage >= 2) {
+      const r = cell * (stage === 2 ? 0.1 : stage === 3 ? 0.17 : 0.24);
+      ctx.fillStyle = stage === 2 ? '#7ba05b' : '#e09a2b';
+      ctx.beginPath();
+      ctx.arc(0, 0.1 * cell, r, 0, Math.PI * 2);
+      ctx.fill();
+      if (stage >= 3) {
+        ctx.strokeStyle = 'rgba(154,74,44,0.6)';
+        ctx.lineWidth = 1.5 * s;
+        for (const off of [-0.5, 0, 0.5]) {
+          ctx.beginPath();
+          ctx.ellipse(0, 0.1 * cell, r * 0.55, r * (1 - Math.abs(off) * 0.3), 0, -Math.PI / 2 + off, Math.PI / 2 + off);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function draw(run, dt) {
+  const W = canvas.width;
+  const H = canvas.height;
+  const now = performance.now() / 1000;
+  const level = run.level;
+  const grid = run.grid;
+  const { cell, ox, oy } = computeLayout(level);
+  const px = (gx) => ox + gx * cell;
+  const py = (gy) => oy + gy * cell;
+
+  // Sky: pale blue to warm straw horizon.
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#a8c8e0');
+  sky.addColorStop(0.55, '#cfe3d8');
+  sky.addColorStop(1, '#f2e3c0');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // Sun: crosses the sky as the turn budget burns; drifts in the menu.
+  const progress = state.phase === 'playing' || state.phase === 'pause'
+    ? Math.min(1, run.turn / Math.max(1, level.budget))
+    : ((now % 90) / 90);
+  const sunX = W * (0.12 + 0.76 * progress);
+  const sunY = H * 0.1 + (1 - Math.sin(progress * Math.PI)) * H * 0.06;
+  const sunGlow = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, cell * 2.2);
+  sunGlow.addColorStop(0, 'rgba(255, 214, 120, 0.85)');
+  sunGlow.addColorStop(1, 'rgba(255, 214, 120, 0)');
+  ctx.fillStyle = sunGlow;
+  ctx.fillRect(sunX - cell * 2.2, sunY - cell * 2.2, cell * 4.4, cell * 4.4);
+  ctx.fillStyle = '#ffd678';
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, cell * 0.42, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(217,164,65,0.9)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + now * 0.1;
+    ctx.beginPath();
+    ctx.moveTo(sunX + Math.cos(a) * cell * 0.55, sunY + Math.sin(a) * cell * 0.55);
+    ctx.lineTo(sunX + Math.cos(a) * cell * 0.75, sunY + Math.sin(a) * cell * 0.75);
+    ctx.stroke();
+  }
+
+  // Layered hills behind the garden.
+  ctx.fillStyle = '#8fae7d';
+  ctx.beginPath();
+  ctx.moveTo(0, oy - cell * 0.4);
+  for (let x = 0; x <= W; x += 40) ctx.lineTo(x, oy - cell * 0.4 - Math.sin(x * 0.004 + 1) * cell * 0.5);
+  ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#7ba05b';
+  ctx.beginPath();
+  ctx.moveTo(0, oy + cell * 0.1);
+  for (let x = 0; x <= W; x += 40) ctx.lineTo(x, oy + cell * 0.1 - Math.sin(x * 0.006 + 4) * cell * 0.35);
+  ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fill();
+
+  // Shake (trauma-squared, decays in real time).
+  const shakeAmp = feel.trauma * feel.trauma * 14 * save.settings.shake;
+  const sx = (Math.random() - 0.5) * 2 * shakeAmp;
+  const sy = (Math.random() - 0.5) * 2 * shakeAmp;
+  ctx.save();
+  ctx.translate(W / 2 + sx, H / 2 + sy);
+  const zoom = 1 + (feel.zoomT > 0 ? feel.zoomT * 0.05 : 0);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-W / 2, -H / 2);
+
+  // Terrace bands: each row is a soil terrace with a terracotta
+  // retaining edge; straw path between rows.
+  for (let y = 0; y < grid.rows; y++) {
+    const bandY = py(y);
+    ctx.fillStyle = y % 2 === 0 ? '#8a6a48' : '#82643f';
+    ctx.fillRect(ox - cell * 0.08, bandY, cell * (grid.cols + 0.16), cell);
+    ctx.fillStyle = '#c0653f';
+    ctx.fillRect(ox - cell * 0.08, bandY + cell - cell * 0.1, cell * (grid.cols + 0.16), cell * 0.1);
+    ctx.fillStyle = 'rgba(227,200,120,0.5)';
+    ctx.fillRect(ox - cell * 0.08, bandY + cell - cell * 0.13, cell * (grid.cols + 0.16), cell * 0.03);
+  }
+
+  // Cells.
+  for (const c of grid.cells) {
+    const x0 = px(c.x);
+    const y0 = py(c.y);
+    if (c.kind === '.') {
+      const plot = run.plots.get(c.x + ',' + c.y);
+      const vary = ((c.x * 31 + c.y * 17) % 3);
+      ctx.fillStyle = plot && plot.watered ? '#5d3d24' : ['#6b4a2f', '#755133', '#64452c'][vary];
+      ctx.beginPath();
+      ctx.roundRect(x0 + 2, y0 + 2, cell - 4, cell - 4, cell * 0.08);
+      ctx.fill();
+      // Furrows.
+      ctx.strokeStyle = 'rgba(46,30,16,0.55)';
+      ctx.lineWidth = Math.max(1, cell * 0.03);
+      for (let i = 1; i <= 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(x0 + cell * 0.12, y0 + (cell * i) / 4);
+        ctx.lineTo(x0 + cell * 0.88, y0 + (cell * i) / 4);
+        ctx.stroke();
+      }
+      if (plot && plot.watered) {
+        // Water drop mark: this plot drinks this turn.
+        ctx.fillStyle = '#6fb7d9';
+        ctx.beginPath();
+        ctx.arc(x0 + cell * 0.82, y0 + cell * 0.18, cell * 0.09, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (c.kind === '#') {
+      ctx.fillStyle = '#8d8578';
+      ctx.beginPath();
+      ctx.moveTo(x0 + cell * 0.15, y0 + cell * 0.8);
+      ctx.lineTo(x0 + cell * 0.2, y0 + cell * 0.35);
+      ctx.lineTo(x0 + cell * 0.5, y0 + cell * 0.15);
+      ctx.lineTo(x0 + cell * 0.82, y0 + cell * 0.4);
+      ctx.lineTo(x0 + cell * 0.85, y0 + cell * 0.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.beginPath();
+      ctx.moveTo(x0 + cell * 0.25, y0 + cell * 0.4);
+      ctx.lineTo(x0 + cell * 0.5, y0 + cell * 0.2);
+      ctx.lineTo(x0 + cell * 0.68, y0 + cell * 0.42);
+      ctx.closePath();
+      ctx.fill();
+    } else if (c.kind === '~') {
+      // Sky-blue channel with animated shimmer.
+      ctx.fillStyle = '#6fb7d9';
+      ctx.beginPath();
+      ctx.roundRect(x0 + 2, y0 + 2, cell - 4, cell - 4, cell * 0.08);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = Math.max(1, cell * 0.04);
+      for (let i = 0; i < 2; i++) {
+        const yy = y0 + cell * (0.35 + i * 0.3) + Math.sin(now * 2 + c.x + i * 2) * cell * 0.05;
+        ctx.beginPath();
+        ctx.moveTo(x0 + cell * 0.2, yy);
+        ctx.quadraticCurveTo(x0 + cell * 0.5, yy - cell * 0.06, x0 + cell * 0.8, yy);
+        ctx.stroke();
+      }
+    } else if (c.kind === 'T') {
+      // Old shade tree: trunk + three-canopy crown.
+      ctx.fillStyle = '#5d3d24';
+      ctx.fillRect(x0 + cell * 0.44, y0 + cell * 0.5, cell * 0.12, cell * 0.42);
+      ctx.fillStyle = '#4f7038';
+      for (const [dx, dy, r] of [[-0.18, -0.18, 0.22], [0.18, -0.18, 0.22], [0, -0.32, 0.26]]) {
+        ctx.beginPath();
+        ctx.arc(x0 + cell * (0.5 + dx), y0 + cell * (0.5 + dy), cell * r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.arc(x0 + cell * 0.42, y0 + cell * 0.2, cell * 0.1, 0, Math.PI * 2);
+      ctx.fill();
+      // Shade pool on the soil beside it.
+      ctx.fillStyle = 'rgba(58,44,30,0.18)';
+      ctx.beginPath();
+      ctx.ellipse(x0 + cell * 0.5, y0 + cell * 0.95, cell * 0.55, cell * 0.12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Crops.
+  for (const p of run.plots.values()) {
+    if (!p.crop) continue;
+    const pop = feel.growPops.find((g) => g.x === p.x + 0.5 && g.y === p.y + 0.5);
+    const bounce = pop ? 1 + 0.25 * Math.max(0, 1 - pop.t / 0.4) : 1;
+    ctx.save();
+    ctx.translate(px(p.x + 0.5), py(p.y + 0.5));
+    ctx.scale(bounce, bounce);
+    ctx.translate(-px(p.x + 0.5), -py(p.y + 0.5));
+    drawCrop(p.x, p.y, p.crop, p.stage, cell, now, px, py);
+    ctx.restore();
+  }
+
+  // Cursor: terracotta corner ticks on the cursor cell (playing only).
+  if (state.phase === 'playing') {
+    const cx = px(state.cursor.x);
+    const cy = py(state.cursor.y);
+    ctx.strokeStyle = '#c0653f';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    const t = cell * 0.22;
+    const corners = [
+      [[cx, cy + t], [cx, cy], [cx + t, cy]],
+      [[cx + cell - t, cy], [cx + cell, cy], [cx + cell, cy + t]],
+      [[cx, cy + cell - t], [cx, cy + cell], [cx + t, cy + cell]],
+      [[cx + cell - t, cy + cell], [cx + cell, cy + cell], [cx + cell, cy + cell - t]],
+    ];
+    for (const [[x1, y1], [x2, y2], [x3, y3]] of corners) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.lineTo(x3, y3);
+      ctx.stroke();
+    }
+    // Hover ring (mouse position, fainter).
+    if (state.hover && (state.hover.x !== state.cursor.x || state.hover.y !== state.cursor.y)) {
+      ctx.strokeStyle = 'rgba(192,101,63,0.4)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px(state.hover.x) + 3, py(state.hover.y) + 3, cell - 6, cell - 6);
+    }
+  }
+
+  // Shockwave rings (grid space).
+  for (const s of feel.shockwaves) {
+    const k = s.t / s.life;
+    ctx.globalAlpha = Math.max(0, 1 - k) * 0.8;
+    ctx.strokeStyle = '#e3c878';
+    ctx.lineWidth = Math.max(1, cell * 0.08 * (1 - k));
+    ctx.beginPath();
+    ctx.arc(px(s.x), py(s.y), k * cell * 4, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Particles (grid space).
+  for (const p of feel.particles) {
+    ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(px(p.x) - 2, py(p.y) - 2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+
+  // Score pops.
+  ctx.font = `bold ${Math.max(14, cell * 0.38)}px Georgia, serif`;
+  ctx.textAlign = 'center';
+  for (const pop of feel.pops) {
+    ctx.globalAlpha = Math.max(0, 1 - pop.t / 0.9);
+    ctx.fillStyle = '#9a4a2c';
+    ctx.fillText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  // Flash overlay.
+  if (feel.flashT > 0 && save.settings.flash) {
+    ctx.fillStyle = `rgba(${feel.flashColor},${(feel.flashT / Math.max(0.01, feel.flashMax)) * 0.3})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ------------------------------------------------------------------ main loop
+let lastT = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const rawDt = Math.min(0.1, (now - lastT) / 1000);
+  lastT = now;
+
+  // FPS guard: sustained <28fps drops the DPR cap.
+  fpsFrames++; fpsTime += rawDt;
+  if (fpsTime >= 1) {
+    fpsShown = Math.round(fpsFrames / fpsTime);
+    fpsFrames = 0; fpsTime = 0;
+    if (fpsShown < 28 && dprCap > 1) { fpsLowT++; if (fpsLowT >= 2) triggerFpsGuard(); }
+    else fpsLowT = 0;
+    const pr = $('perf-readout');
+    if (pr) pr.textContent = `${fpsShown} fps · render scale ${dprCap}x${dprCap < 2 ? ' · FPS guard active' : ''}`;
+  }
+
+  // Feel timers run on real seconds.
+  feel.trauma = Math.max(0, feel.trauma - rawDt * 1.6);
+  feel.flashT = Math.max(0, feel.flashT - rawDt);
+  feel.zoomT = Math.max(0, feel.zoomT - rawDt);
+  feel.slowMoT = Math.max(0, feel.slowMoT - rawDt);
+  feel.hitStopT = Math.max(0, feel.hitStopT - rawDt);
+  feel.timeScale = feel.hitStopT > 0 ? 0.05 : (feel.slowMoT > 0 ? 0.35 : 1);
+  for (let i = feel.particles.length - 1; i >= 0; i--) {
+    const p = feel.particles[i];
+    p.t += rawDt; p.x += p.vx * rawDt; p.y += p.vy * rawDt;
+    if (p.t >= p.life) feel.particles.splice(i, 1);
+  }
+  for (let i = feel.pops.length - 1; i >= 0; i--) {
+    feel.pops[i].t += rawDt;
+    if (feel.pops[i].t >= 0.9) feel.pops.splice(i, 1);
+  }
+  for (let i = feel.shockwaves.length - 1; i >= 0; i--) {
+    feel.shockwaves[i].t += rawDt;
+    if (feel.shockwaves[i].t >= feel.shockwaves[i].life) feel.shockwaves.splice(i, 1);
+  }
+  for (let i = feel.growPops.length - 1; i >= 0; i--) {
+    feel.growPops[i].t += rawDt;
+    if (feel.growPops[i].t >= 0.4) feel.growPops.splice(i, 1);
+  }
+
+  const dt = rawDt * feel.timeScale;
+
+  if (state.phase === 'playing' && state.run) {
+    state.elapsed += dt;
+    const timeText = `Time ${formatTime(state.elapsed)}`;
+    const timeEl = $('hud-time');
+    if (timeEl.textContent !== timeText) timeEl.textContent = timeText;
+    if (state.autopilot) {
+      state.autopilotTimer -= rawDt;
+      if (state.autopilotTimer <= 0) {
+        if (state.autopilotPath.length === 0 && state.run.phase === 'playing') {
+          const sol = solveFromRun(state.run);
+          state.autopilotPath = sol ? [...sol.path] : [];
+        }
+        const next = state.autopilotPath.shift();
+        if (next !== undefined) { tryAct(next); state.autopilotTimer = 0.45; }
+      }
+    }
+    draw(state.run, dt);
+  } else if (state.phase === 'menu' || state.phase === 'plots' || state.phase === 'howto' || state.phase === 'settings') {
+    // Live attract demo: the solver tends each plot behind the menu,
+    // cycling 1 -> 2 -> 3. Each step solves from the CURRENT state,
+    // so the demo keeps moving through distinct states.
+    if (!state.demoRun) { state.demoRun = startRun(state.demoPlot); state.demoTimer = 0.8; }
+    state.demoTimer -= rawDt;
+    if (state.demoTimer <= 0) {
+      if (state.demoRun.phase === 'won' || state.demoRun.phase === 'lost') {
+        state.demoPlot = state.demoPlot >= LEVELS.length ? 1 : state.demoPlot + 1;
+        state.demoRun = startRun(state.demoPlot);
+        state.demoTimer = 1.1;
+      } else {
+        const sol = solveFromRun(state.demoRun);
+        if (sol && sol.path.length > 0) {
+          act(state.demoRun, sol.path[0]);
+          state.demoTimer = 0.8;
+        } else {
+          state.demoPlot = state.demoPlot >= LEVELS.length ? 1 : state.demoPlot + 1;
+          state.demoRun = startRun(state.demoPlot);
+          state.demoTimer = 1.1;
+        }
+      }
+    }
+    draw(state.demoRun, dt);
+  } else if (state.run) {
+    draw(state.run, dt);
+  }
+}
+
+function triggerFpsGuard() {
+  if (dprCap <= 1) return;
+  dprCap = 1;
+  resize();
+}
+
+// ------------------------------------------------------------------ hooks (tests + playtests)
+function info() {
+  const run = state.run || state.demoRun;
+  if (!run) return { time: 0, turns: 0, score: 0, harvested: 0, total: 0, plotId: 0 };
+  const layout = computeLayout(run.level);
+  return {
+    time: state.elapsed,
+    turns: run.turn,
+    turnsLeft: run.level.budget - run.turn,
+    score: run.score,
+    harvested: run.harvested,
+    total: run.level.orders.length,
+    ordersDone: ordersDone(run),
+    plotId: run.level.id,
+    phase: run.phase,
+    cursor: { ...state.cursor },
+    cursorScreen: {
+      x: (layout.ox + (state.cursor.x + 0.5) * layout.cell) / layout.dpr,
+      y: (layout.oy + (state.cursor.y + 0.5) * layout.cell) / layout.dpr,
+    },
+    plots: [...run.plots.values()].map((p) => ({ x: p.x, y: p.y, crop: p.crop, stage: p.stage, watered: p.watered })),
+    seeds: { ...run.seeds },
+    orders: run.orders.map((o) => ({ crop: o.crop, deadline: o.deadline, dueIn: o.deadline - run.turn, done: o.done })),
+    deniedReason: run.deniedReason,
+    layout: { cell: layout.cell, ox: layout.ox, oy: layout.oy, gw: layout.gw, gh: layout.gh, portrait: layout.portrait, W: canvas.width, H: canvas.height },
+  };
+}
+
+function cellScreen(x, y) {
+  const run = state.run || state.demoRun;
+  if (!run) return { x: 0, y: 0 };
+  const layout = computeLayout(run.level);
+  return {
+    x: (layout.ox + (x + 0.5) * layout.cell) / layout.dpr,
+    y: (layout.oy + (y + 0.5) * layout.cell) / layout.dpr,
+  };
+}
+
+window.__sunroot = {
+  version: VERSION,
+  state,
+  save,
+  get dprCap() { return dprCap; },
+  fps: () => ({ fps: fpsShown, dprCap, guardActive: dprCap < 2 }),
+  levels: () => LEVELS.map((l) => ({ id: l.id, name: l.name, par: l.par, budget: l.budget })),
+  pars: () => LEVELS.map((l) => l.par),
+  info,
+  cellScreen,
+  feel: () => ({
+    trauma: feel.trauma, timeScale: feel.timeScale, flashT: feel.flashT, flashMax: feel.flashMax,
+    zoomT: feel.zoomT, slowMoT: feel.slowMoT, particlesAlive: feel.particles.length,
+    pops: feel.pops.length, shockwaves: feel.shockwaves.length,
+    shakeSetting: save.settings.shake,
+    shakeAmp: feel.trauma * feel.trauma * 14 * save.settings.shake,
+    flashEnabled: save.settings.flash,
+    fxCounts: { ...feel.fxCounts },
+  }),
+  audio: () => ({ ...audioState, musicOn: save.settings.music, lift: musicLift() }),
+  startPlot,
+  act: (action) => tryAct(action),
+  setTool: (tool, crop) => setTool(tool, crop),
+  autopilot: (on) => { state.autopilot = !!on; state.autopilotPath = []; state.autopilotTimer = 0; },
+  pause: pauseGame,
+  resume: resumeGame,
+  quitToMenu,
+  setShake: (v) => { save.settings.shake = v; persist(); },
+  setFlash: (v) => { save.settings.flash = !!v; persist(); },
+  setMusic,
+  setTextSize: (v) => { save.settings.textSize = v; applySettings(); persist(); },
+  setContrast: (v) => { save.settings.contrast = !!v; applySettings(); persist(); },
+  triggerFpsGuard,
+  debugFlash: () => { feel.flashT = 0.3; feel.flashMax = 0.3; },
+  debugToast: (msg, ms) => toast(msg, ms),
+};
+
+// ------------------------------------------------------------------ boot
+resize();
+applySettings();
+// Create the attract demo before the first frame so the menu's first
+// paint already shows the live garden.
+state.demoRun = startRun(state.demoPlot);
+state.demoTimer = 0.8;
+{ const pr = $('perf-readout'); if (pr) pr.textContent = '— fps · render scale 2x'; }
+const params = new URLSearchParams(location.search);
+if (params.get('unlock') === '1') {
+  state.sessionUnlock = true;
+  save.unlocked = TOTAL_PLOTS;
+  persist();
+}
+const deepPlot = parseInt(params.get('plot') || '', 10);
+if (deepPlot >= 1 && deepPlot <= LEVELS.length) {
+  state.sessionUnlock = true;
+  startPlot(deepPlot);
+} else {
+  state.phase = 'menu';
+  showScreen('menu');
+}
+requestAnimationFrame(frame);
