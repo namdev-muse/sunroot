@@ -1110,13 +1110,12 @@ function draw(run, dt) {
   ctx.globalAlpha = 1;
 
   // Denial markers: a fading red X on the cell the denial named.
-  // A cream under-stroke carries it over rock and soil (live M3
-  // playtest note — the bare red X was pale and easy to miss).
-  // Full opacity for the first 0.5s, then a fade over 0.9s: a
-  // screenshot taken a beat after the tap still catches it (the
-  // live re-check caught the old 0.9s linear fade nearly gone).
+  // Cream under-stroke + deep red, drawn thick: it must read over
+  // grey rock in a still, not just in motion. It lives as long as
+  // the toast that names the reason (2.2s), at full opacity for the
+  // first second — the live re-check caught the old 0.5s hold faded.
   for (const d of feel.denials) {
-    const k = d.t < 0.5 ? 1 : Math.max(0, 1 - (d.t - 0.5) / 0.9);
+    const k = d.t < 1.0 ? 1 : Math.max(0, 1 - (d.t - 1.0) / 1.2);
     if (k <= 0) continue;
     ctx.globalAlpha = k;
     const cx0 = px(d.x);
@@ -1124,7 +1123,7 @@ function draw(run, dt) {
     const m = cell * 0.22;
     ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(247,239,221,0.95)';
-    ctx.lineWidth = Math.max(2, cell * 0.06) + 3;
+    ctx.lineWidth = Math.max(3, cell * 0.08) + 4;
     ctx.beginPath();
     ctx.moveTo(cx0 + m, cy0 + m);
     ctx.lineTo(cx0 + cell - m, cy0 + cell - m);
@@ -1132,7 +1131,7 @@ function draw(run, dt) {
     ctx.lineTo(cx0 + m, cy0 + cell - m);
     ctx.stroke();
     ctx.strokeStyle = '#a93242';
-    ctx.lineWidth = Math.max(2, cell * 0.06);
+    ctx.lineWidth = Math.max(3, cell * 0.08);
     ctx.beginPath();
     ctx.moveTo(cx0 + m, cy0 + m);
     ctx.lineTo(cx0 + cell - m, cy0 + cell - m);
@@ -1142,20 +1141,24 @@ function draw(run, dt) {
   }
   ctx.globalAlpha = 1;
 
-  // Score pops. Same hold-then-fade as the denial markers: full
-  // opacity for the first 0.5s so the words read in a still taken
-  // a beat after the tap, then a 0.9s fade (total life 1.4s).
+  // Score pops. Cream fill + the event's dark colour as the
+  // outline: a dark fill on dark soil (or a green fill on a green
+  // hill) leaves only the outline visible — the old halo read as a
+  // hollow ghost. Full opacity for the first second, then a 0.9s
+  // fade (total life 1.9s), so a still taken a beat after the tap
+  // catches the words solid.
   ctx.font = `bold ${Math.max(14, cell * 0.38)}px Georgia, serif`;
   ctx.textAlign = 'center';
   for (const pop of feel.pops) {
-    ctx.globalAlpha = pop.t < 0.5 ? 1 : Math.max(0, 1 - (pop.t - 0.5) / 0.9);
-    // A cream halo behind the words: the pops sit over dark soil
-    // and sage hills, where flat terracotta/green text washes out
-    // (live M3 playtest note — the pops were easy to miss).
-    ctx.lineWidth = Math.max(3, cell * 0.07);
-    ctx.strokeStyle = 'rgba(247,239,221,0.95)';
+    ctx.globalAlpha = pop.t < 1.0 ? 1 : Math.max(0, 1 - (pop.t - 1.0) / 0.9);
+    // Cream fill, dark outline: the words must read over sky,
+    // hill and soil alike (live M3 playtest note — the pops were
+    // easy to miss; a dark fill on dark soil reads as a hollow
+    // ghost, and green-on-green vanishes entirely).
+    ctx.lineWidth = Math.max(4, cell * 0.08);
+    ctx.strokeStyle = pop.color || '#9a4a2c';
     ctx.strokeText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
-    ctx.fillStyle = pop.color || '#9a4a2c';
+    ctx.fillStyle = '#f7efdd';
     ctx.fillText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
   }
   ctx.globalAlpha = 1;
@@ -1200,7 +1203,7 @@ function frame(now) {
   }
   for (let i = feel.pops.length - 1; i >= 0; i--) {
     feel.pops[i].t += rawDt;
-    if (feel.pops[i].t >= 1.4) feel.pops.splice(i, 1);
+    if (feel.pops[i].t >= 1.9) feel.pops.splice(i, 1);
   }
   for (let i = feel.shockwaves.length - 1; i >= 0; i--) {
     feel.shockwaves[i].t += rawDt;
@@ -1212,7 +1215,7 @@ function frame(now) {
   }
   for (let i = feel.denials.length - 1; i >= 0; i--) {
     feel.denials[i].t += rawDt;
-    if (feel.denials[i].t >= 1.4) feel.denials.splice(i, 1);
+    if (feel.denials[i].t >= 2.2) feel.denials.splice(i, 1);
   }
   for (let i = feel.wateredFx.length - 1; i >= 0; i--) {
     feel.wateredFx[i].t += rawDt;
