@@ -1,9 +1,10 @@
-// Sunroot v0.3.0 — smoke tests for the pure sim (physics.js).
+// Sunroot v0.4.0 — smoke tests for the pure sim (physics.js).
 // Run: node tests/smoke.js
 import {
   VERSION, LEVELS, TOTAL_PLOTS, CROPS, levelById, parseLevel,
   createRun, startRun, act, solve, solveFromRun, rankFor,
-  ordersDone, channelFlow, shadeAt, frostKill, mulberry32,
+  ordersDone, channelFlow, shadeAt, frostKill, scorchAt,
+  channelFanout, watersLeft, mulberry32,
 } from '../physics.js';
 
 let passed = 0;
@@ -14,7 +15,7 @@ function check(name, cond, extra) {
 }
 
 console.log('smoke: Sunroot ' + VERSION);
-check('version is 0.3.0', VERSION === '0.3.0', VERSION);
+check('version is 0.4.0', VERSION === '0.4.0', VERSION);
 check('12 levels defined', LEVELS.length === 12);
 check('12 terrace plates (all 12 playable)', TOTAL_PLOTS === 12);
 
@@ -49,8 +50,10 @@ for (const level of LEVELS) {
       JSON.stringify(replay.scoreParts) + ' vs ' + replay.score);
   }
 }
-check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16 < 17 < 18 < 19)',
+check('solver pars strictly increasing (4 < 7 < 8 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16 < 18)',
   pars.length === 12 && pars.every((p, i) => i === 0 || p > pars[i - 1]), pars.join(','));
+check('solver pars are the recorded pars 4,7,8,9,10,11,12,13,14,15,16,18',
+  pars.join(',') === '4,7,8,9,10,11,12,13,14,15,16,18', pars.join(','));
 
 // --- L1: the tutorial line, step by step ------------------------------------
 {
@@ -102,7 +105,7 @@ check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16
   })());
   check('denial: harvesting a ripe crop with no pending order names no-order', (() => {
     // L2: the pumpkin is a decoy there (no pumpkin order), and the
-    // radish deadline (5) still holds after four waters (turn 5).
+    // radish deadline (6) still holds after four waters (turn 5).
     const r3 = startRun(2);
     const s3 = [...r3.plots.values()][0];
     act(r3, { type: 'plant', crop: 'pumpkin', x: s3.x, y: s3.y });
@@ -123,9 +126,9 @@ check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16
 // --- deadlines: late loss ----------------------------------------------------
 {
   const run = startRun(2);
-  // Burn turns doing nothing useful: the radish order (deadline 5)
-  // must be lost once the turn passes 5.
-  for (let i = 0; i < 6; i++) act(run, { type: 'wait' });
+  // Burn turns doing nothing useful: the radish order (deadline 6)
+  // must be lost once the turn passes 6.
+  for (let i = 0; i < 7; i++) act(run, { type: 'wait' });
   check('L2: passing an order deadline loses as late', run.phase === 'lost' && run.failReason === 'late', `phase=${run.phase} fail=${run.failReason} turn=${run.turn}`);
   check('L2: lost run scores harvested crops only', run.scoreParts && run.scoreParts.crops === run.score);
 }
@@ -134,7 +137,7 @@ check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16
 {
   const run = startRun(1);
   // Plant the decoy pumpkin and water it: the radish order (deadline
-  // 6) is lost the turn after its deadline passes — late beats budget
+  // 4) is lost the turn after its deadline passes — late beats budget
   // on the same turn by design.
   const soil = [...run.plots.values()][0];
   act(run, { type: 'plant', crop: 'pumpkin', x: soil.x, y: soil.y });
@@ -205,7 +208,7 @@ check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16
   check('mulberry32 is deterministic', r1() === r2() && r1() === r2());
 }
 
-// --- depth seeds (M4; defined + unit-tested here, locked in the UI) -----------
+// --- depth systems (M4 — WIRED into act(), not locked) ----------------------
 {
   const l1 = levelById(1);
   // L1 channel at (2,0): feeds the soil plots orthogonally adjacent
@@ -219,10 +222,121 @@ check('solver pars strictly increasing (4 < 9 < 10 < 11 < 12 < 13 < 14 < 15 < 16
   // L1 tree at (3,0): shades (2,0), (4,0) and (3,1).
   check('shadeAt: tree-adjacent plot is shaded', shadeAt(l1, 2, 0) === true && shadeAt(l1, 4, 0) === true && shadeAt(l1, 3, 1) === true);
   check('shadeAt: far plot is not shaded', shadeAt(l1, 0, 0) === false && shadeAt(l1, 0, 2) === false);
-  // Frost: never in M1 (frostTurn Infinity), but the rule is live.
+  // Frost: never on early levels (frostTurn Infinity), but the rule is live.
   check('frostKill: Infinity frost never strikes', frostKill(999, Infinity) === false);
   check('frostKill: frost strikes on its turn', frostKill(5, 5) === true && frostKill(4, 5) === false);
-  check('M1 levels all set frostTurn Infinity', LEVELS.every((l) => l.frostTurn === Infinity));
+  check('scorchAt: scorch strikes on its turn only', scorchAt(7, 7) === true && scorchAt(6, 7) === false && scorchAt(8, 7) === false);
+  check('early levels set frostTurn + scorchTurn Infinity', LEVELS.slice(0, 8).every((l) => l.frostTurn === Infinity && l.scorchTurn === Infinity));
+  check('late levels carry finite frost (par+2)', LEVELS.slice(8).every((l) => l.frostTurn === l.par + 2),
+    LEVELS.slice(8).map((l) => `L${l.id}:${l.frostTurn}`).join(' '));
+  check('scorch is set on L10–L12 only', LEVELS.filter((l) => l.scorchTurn !== Infinity).map((l) => l.id).join(',') === '10,11,12',
+    LEVELS.filter((l) => l.scorchTurn !== Infinity).map((l) => l.id).join(','));
+  check('channelFanout: L12 biggest channel feeds 4 plots', channelFanout(levelById(12)) === 4);
+  check('channelFanout: at least 1 everywhere', LEVELS.every((l) => channelFanout(l) >= 1));
+}
+
+// --- channel watering: one turn waters every fed growing crop ------------
+{
+  // L2: plant a radish at (1,0) and a carrot at (2,1) — both fed by
+  // the channel at (2,0) — then water the channel once.
+  const run = startRun(2);
+  act(run, { type: 'plant', crop: 'radish', x: 1, y: 0 });
+  act(run, { type: 'plant', crop: 'carrot', x: 2, y: 1 });
+  const t0 = run.turn;
+  const ok = act(run, { type: 'water', x: 2, y: 0 });
+  check('channel watering waters every fed growing crop in one turn',
+    ok && run.turn === t0 + 1 &&
+    run.plots.get('1,0').stage === 1 && run.plots.get('2,1').stage === 1,
+    `turn=${run.turn} stages=${run.plots.get('1,0').stage},${run.plots.get('2,1').stage}`);
+  check('channel watering names its event (channel + fed list)',
+    run.lastEvent && run.lastEvent.type === 'water' && run.lastEvent.channel === true && run.lastEvent.fed.length === 2,
+    JSON.stringify(run.lastEvent));
+  check('channel watering a dry channel names dry (no turn spent)', (() => {
+    const r2 = startRun(2);
+    const t = r2.turn;
+    return act(r2, { type: 'water', x: 2, y: 0 }) === false && r2.deniedReason === 'dry' && r2.turn === t;
+  })());
+  check('channel watering never waters a ripe fed crop', (() => {
+    // Ripen the radish (2 waters), then channel-water: the carrot
+    // grows, the ripe radish does not re-water (its stage stays 2).
+    const r3 = startRun(2);
+    act(r3, { type: 'plant', crop: 'radish', x: 1, y: 0 });
+    act(r3, { type: 'plant', crop: 'carrot', x: 2, y: 1 });
+    act(r3, { type: 'water', x: 2, y: 0 });
+    act(r3, { type: 'water', x: 2, y: 0 });
+    const before = r3.plots.get('1,0').stage;
+    act(r3, { type: 'water', x: 2, y: 0 });
+    return before === 2 && r3.plots.get('1,0').stage === 2 && r3.plots.get('2,1').stage === 3;
+  })());
+}
+
+// --- shade: two watered turns per stage, but scorch-proof -----------------
+{
+  // L1 plot (4,0) is shaded soil (tree at (3,0)). Plant a radish
+  // there: one water banks a tick, the second grows a stage.
+  const run = startRun(1);
+  act(run, { type: 'plant', crop: 'radish', x: 4, y: 0 });
+  check('watersLeft: a shaded radish owes 4 watered turns', watersLeft(run.level, run.plots.get('4,0')) === 4);
+  act(run, { type: 'water', x: 4, y: 0 });
+  check('shade: first water banks a tick, no stage yet',
+    run.plots.get('4,0').stage === 0 && run.plots.get('4,0').shade === 1, JSON.stringify(run.plots.get('4,0')));
+  act(run, { type: 'water', x: 4, y: 0 });
+  check('shade: second water grows one stage and clears the tick',
+    run.plots.get('4,0').stage === 1 && run.plots.get('4,0').shade === 0, JSON.stringify(run.plots.get('4,0')));
+  check('watersLeft: after one stage, a shaded radish owes 2 more watered turns',
+    watersLeft(run.level, run.plots.get('4,0')) === 2);
+}
+
+// --- scorch: unshaded crops lose a stage on the scorch turn --------------
+{
+  // Synthetic level with scorchTurn 3: plant (turn 1), water
+  // (turn 2, stage 1), water (turn 3 = scorch: grows to stage 2,
+  // then the scorch wilts it back to stage 1).
+  const level = {
+    id: 92, name: 'Scorch Test', hint: '', rows: ['...', '...'],
+    seeds: { radish: 1, carrot: 0, pumpkin: 0 },
+    orders: [{ crop: 'radish', deadline: 99 }],
+    budget: 9, par: 4, frostTurn: Infinity, scorchTurn: 3,
+  };
+  const run = createRun(level);
+  act(run, { type: 'plant', crop: 'radish', x: 0, y: 0 });
+  act(run, { type: 'water', x: 0, y: 0 });
+  check('scorch: crop grows to stage 1 before the scorch turn', run.plots.get('0,0').stage === 1);
+  act(run, { type: 'water', x: 0, y: 0 });
+  check('scorch: the scorch turn grows then wilts a stage (2 -> 1)',
+    run.plots.get('0,0').stage === 1 && run.turn === 3, `stage=${run.plots.get('0,0').stage} turn=${run.turn}`);
+  check('scorch: the event names the scorched cells',
+    run.lastEvent && run.lastEvent.scorched && run.lastEvent.scorched.length === 1, JSON.stringify(run.lastEvent && run.lastEvent.scorched));
+  // Shaded crops are shielded: a tree next to the plot.
+  const level2 = {
+    id: 93, name: 'Scorch Shade Test', hint: '', rows: ['.T.', '...'],
+    seeds: { radish: 1, carrot: 0, pumpkin: 0 },
+    orders: [{ crop: 'radish', deadline: 99 }],
+    budget: 9, par: 4, frostTurn: Infinity, scorchTurn: 3,
+  };
+  const run2 = createRun(level2);
+  act(run2, { type: 'plant', crop: 'radish', x: 0, y: 0 }); // (0,0) is shaded by the tree at (1,0)
+  act(run2, { type: 'water', x: 0, y: 0 }); // banks a tick, no growth
+  act(run2, { type: 'water', x: 0, y: 0 }); // grows to stage 1 on the scorch turn — shielded
+  check('scorch: a shaded crop keeps its stage through the scorch turn',
+    run2.plots.get('0,0').stage === 1 && run2.lastEvent.scorched.length === 0,
+    `stage=${run2.plots.get('0,0').stage} scorched=${JSON.stringify(run2.lastEvent && run2.lastEvent.scorched)}`);
+}
+
+// --- channels are required late: serial play cannot fit L9–L12 -----------
+{
+  for (const id of [9, 10, 11, 12]) {
+    const level = levelById(id);
+    const noCh = solve(level, { noChannel: true });
+    check(`L${id}: no serial solution within budget ${level.budget} (channels required late)`,
+      noCh === null || noCh.turns > level.budget, noCh ? `serial=${noCh.turns}` : 'null');
+  }
+  for (const id of [1, 2, 3]) {
+    const level = levelById(id);
+    const noCh = solve(level, { noChannel: true });
+    check(`L${id}: serial play still clears the tutorial level`,
+      noCh !== null && noCh.turns <= level.budget, noCh ? `serial=${noCh.turns}` : 'null');
+  }
 }
 
 // --- solveFromRun recovers mid-run --------------------------------------------

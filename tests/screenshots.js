@@ -1,9 +1,10 @@
-// Sunroot v0.3.0 — size sweep screenshots.
+// Sunroot v0.4.0 — size sweep screenshots.
 // Serves the game dir over local HTTP and captures the menu + gameplay at
 // 1280x720, 2560x1080 and 1080x2340 (portrait), plus the complete screen
 // and plot select at 1280x720. At 1280x720 it also captures a late-game
-// state (plot 12 mid-play), a fail state (plot 2 lost late), and a
-// three-frame harvest motion sequence (impact -> aftermath). Inspect
+// state (plot 12 mid-play), fail states (plot 2 lost late; plot 9 lost
+// to the frost), and a three-frame harvest motion sequence (impact ->
+// aftermath). Inspect
 // every shot by eye: no clipped or overlapping elements, no cut-off
 // text, HUD fits. The 1280x720 menu + gameplay shots are also copied
 // to docs/screenshots/ for the README.
@@ -134,22 +135,72 @@ try {
       // Firefox screenshot aborts the capture and logs
       // "Navigated away from page" on the page console.
       await page.waitForTimeout(600);
-      // Late game: plot 12 mid-play, autopilot ~10 turns in.
+      // Late game: plot 12 mid-play — replay the first 10 actions
+      // of the solver par line (deterministic; the in-browser
+      // autopilot solve on L12 takes seconds per step, so it would
+      // still be on turn 1 at capture time). Turn 10, 1/5 orders,
+      // frost in 10, scorch in 6.
       await page.goto(`http://127.0.0.1:${port}/?plot=12`, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
-      await page.evaluate(() => window.__sunroot.autopilot(true));
-      await page.waitForTimeout(4500);
-      await page.evaluate(() => window.__sunroot.autopilot(false));
-      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        const path = [
+          { type: 'plant', crop: 'radish', x: 2, y: 1 },
+          { type: 'plant', crop: 'pumpkin', x: 3, y: 2 },
+          { type: 'water', x: 2, y: 2 },
+          { type: 'water', x: 2, y: 2 },
+          { type: 'plant', crop: 'radish', x: 2, y: 3 },
+          { type: 'plant', crop: 'pumpkin', x: 1, y: 2 },
+          { type: 'water', x: 2, y: 2 },
+          { type: 'harvest', x: 2, y: 1 },
+          { type: 'plant', crop: 'pumpkin', x: 2, y: 1 },
+          { type: 'water', x: 2, y: 2 },
+        ];
+        for (const a of path) window.__sunroot.act(a);
+      });
+      // Let the replay's pops fade (1.9s life) so the shot shows the
+      // garden state, not a pile of overlapping pop text.
+      await page.waitForTimeout(2100);
       await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `late-game-${size.name}.png`) });
       await page.waitForTimeout(600);
       // Fail state: plot 2 waited out past its first deadline.
       await page.goto(`http://127.0.0.1:${port}/?plot=2`, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
-      for (let i = 0; i < 6; i++) await page.evaluate(() => window.__sunroot.act({ type: 'wait' }));
+      for (let i = 0; i < 7; i++) await page.evaluate(() => window.__sunroot.act({ type: 'wait' }));
       await page.waitForFunction(() => window.__sunroot.state.phase === 'gameover', null, { timeout: 10000 });
       await page.waitForTimeout(500);
       await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `fail-${size.name}.png`) });
+      await page.waitForTimeout(600);
+      // Frost fail: plot 9, solver par line reordered — the
+      // pumpkin is harvested at turn 13, then the last radish is
+      // left standing and the run waits out to turn 16, the frost
+      // turn (win beats frost, so the radish must stay unharvested;
+      // frost beats late, so the R(15) order does not kill it first).
+      await page.goto(`http://127.0.0.1:${port}/?plot=9`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+      await page.evaluate(() => {
+        const path = [
+          { type: 'plant', crop: 'radish', x: 2, y: 3 },
+          { type: 'plant', crop: 'radish', x: 1, y: 4 },
+          { type: 'water', x: 1, y: 4 },
+          { type: 'water', x: 1, y: 4 },
+          { type: 'harvest', x: 1, y: 4 },
+          { type: 'plant', crop: 'pumpkin', x: 1, y: 4 },
+          { type: 'plant', crop: 'pumpkin', x: 3, y: 4 },
+          { type: 'water', x: 2, y: 4 },
+          { type: 'water', x: 2, y: 4 },
+          { type: 'water', x: 2, y: 4 },
+          { type: 'water', x: 2, y: 4 },
+          { type: 'harvest', x: 1, y: 4 },
+          { type: 'harvest', x: 3, y: 4 },
+          { type: 'wait' },
+          { type: 'wait' },
+          { type: 'wait' },
+        ];
+        for (const a of path) window.__sunroot.act(a);
+      });
+      await page.waitForFunction(() => window.__sunroot.state.phase === 'gameover', null, { timeout: 10000 });
+      await page.waitForTimeout(500);
+      await page.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, `frost-fail-${size.name}.png`) });
       await page.waitForTimeout(600);
       // Harvest motion sequence: impact -> aftermath, 3 frames.
       await page.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });

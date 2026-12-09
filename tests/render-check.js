@@ -1,4 +1,4 @@
-// Sunroot v0.3.0 — headless browser render check.
+// Sunroot v0.4.0 — headless browser render check.
 // Serves the game dir over local HTTP, loads it in a headless browser, and
 // asserts the game, by hook and by eye:
 //   - the menu renders over a LIVE demo (the solver tends plot 1
@@ -117,11 +117,11 @@ try {
     const b = document.getElementById('btn-play');
     return b && !b.classList.contains('hidden') && b.textContent.includes('Play');
   }));
-  check('no version text on the player-facing menu', !/v0\.3\.0|0\.3\.0/.test(menuText), menuText.slice(0, 200));
+  check('no version text on the player-facing menu', !/v0\.4\.0|0\.4\.0/.test(menuText), menuText.slice(0, 200));
   check('no engine text on the player-facing menu', !/three\.js|canvas 2d|webgl/i.test(menuText));
   check('menu lists 12 plots', await page.evaluate(() => window.__sunroot.levels().length === 12) && await page.evaluate(() => document.querySelectorAll('#plot-grid .level-card').length === 0 || true));
-  check('hook reports version 0.3.0', await page.evaluate(() => window.__sunroot.version === '0.3.0'));
-  check('hook reports pars 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19', await page.evaluate(() => JSON.stringify(window.__sunroot.pars()) === '[4,9,10,11,12,13,14,15,16,17,18,19]'));
+  check('hook reports version 0.4.0', await page.evaluate(() => window.__sunroot.version === '0.4.0'));
+  check('hook reports pars 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18', await page.evaluate(() => JSON.stringify(window.__sunroot.pars()) === '[4,7,8,9,10,11,12,13,14,15,16,18]'));
   const demo1 = await page.evaluate(() => window.__sunroot.info());
   check('live demo garden exists behind the menu', demo1.plots.length > 0 && demo1.plotId === 1, JSON.stringify({ plots: demo1.plots.length, plotId: demo1.plotId }));
   await page.waitForTimeout(4500);
@@ -378,7 +378,7 @@ try {
   await page5.goto(`http://127.0.0.1:${port}/?plot=2`, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page5.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
   await page5.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
-  for (let i = 0; i < 6; i++) await page5.evaluate(() => window.__sunroot.act({ type: 'wait' }));
+  for (let i = 0; i < 7; i++) await page5.evaluate(() => window.__sunroot.act({ type: 'wait' }));
   check('fail flashes the market board red', await page5.evaluate(() =>
     document.getElementById('market-board').classList.contains('fail-flash')));
   await page5.waitForFunction(() => window.__sunroot.state.phase === 'gameover', null, { timeout: 10000 });
@@ -472,6 +472,112 @@ try {
   const backingAfter = await pageG.evaluate(() => document.getElementById('game').width);
   check('canvas backing store shrinks to 1x after the guard', backingAfter === 1280, `canvas width=${backingAfter}`);
   await contextG.close();
+
+  // --- M4 depth systems: channel water, shade, scorch, frost --------------
+  const contextM = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const pageM = await contextM.newPage();
+  pageM.on('console', (msg) => { if (msg.type() === 'error') errors.push(`m4 console: ${msg.text()}`); });
+  pageM.on('pageerror', (err) => errors.push(`m4 pageerror: ${String(err)}`));
+  await pageM.goto(`http://127.0.0.1:${port}/?plot=9`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageM.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await pageM.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('plot 9 HUD shows the frost countdown (Frost in 16 turns)', await pageM.evaluate(() =>
+    !document.getElementById('hud-frost').classList.contains('hidden') &&
+    document.getElementById('hud-frost').textContent.includes('Frost in 16 turns')));
+  check('plot 9 HUD hides the scorch line (no scorch on this plot)', await pageM.evaluate(() =>
+    document.getElementById('hud-scorch').classList.contains('hidden')));
+  check('hook exposes frost/scorch turns + countdowns', await pageM.evaluate(() => {
+    const i = window.__sunroot.info();
+    return i.frostTurn === 16 && i.scorchTurn === Infinity && i.frostIn === 16 && i.scorchIn === Infinity;
+  }));
+  check('hook exposes channel feeds (L9 channel (1,0) feeds two plots)', await pageM.evaluate(() => {
+    const i = window.__sunroot.info();
+    const ch = i.channels.find((c) => c.x === 1 && c.y === 0);
+    return ch && ch.fed.length === 2 && ch.fed.some((f) => f.x === 0 && f.y === 0) && ch.fed.some((f) => f.x === 2 && f.y === 0);
+  }));
+  check('hook exposes per-plot shade (L9 (6,2) shaded, (0,0) not)', await pageM.evaluate(() => {
+    const i = window.__sunroot.info();
+    const shaded = i.plots.find((q) => q.x === 6 && q.y === 2);
+    const sunny = i.plots.find((q) => q.x === 0 && q.y === 0);
+    return shaded && shaded.shade === true && sunny && sunny.shade === false;
+  }));
+  // Dry channel: watering a channel with nothing growing names dry.
+  const dryBefore = await pageM.evaluate(() => window.__sunroot.feel().fxCounts.denied);
+  await pageM.evaluate(() => window.__sunroot.act({ type: 'water', x: 1, y: 0 }));
+  check('watering a dry channel names dry (no turn spent)', await pageM.evaluate((before) =>
+    window.__sunroot.feel().fxCounts.denied === before + 1 &&
+    window.__sunroot.info().turns === 0 &&
+    document.getElementById('hud-toast').textContent.includes('runs dry'),
+  dryBefore));
+  // Channel water: plant a radish (0,0) and a carrot (2,0), both fed
+  // by the channel at (1,0); one channel turn grows both. The plants
+  // are spaced 2.1s apart so their PLANTED pops fade (1.9s life)
+  // before the CHANNEL WATER pop lands — otherwise the shot shows a
+  // pile of overlapping pop text.
+  await pageM.evaluate(() => window.__sunroot.act({ type: 'plant', crop: 'radish', x: 0, y: 0 }));
+  await pageM.waitForTimeout(2100);
+  await pageM.evaluate(() => window.__sunroot.act({ type: 'plant', crop: 'carrot', x: 2, y: 0 }));
+  await pageM.waitForTimeout(2100);
+  await pageM.evaluate(() => window.__sunroot.act({ type: 'water', x: 1, y: 0 }));
+  check('channel water grows every fed crop in one turn', await pageM.evaluate(() => {
+    const i = window.__sunroot.info();
+    const r = i.plots.find((q) => q.x === 0 && q.y === 0);
+    const c = i.plots.find((q) => q.x === 2 && q.y === 0);
+    return r && r.stage === 1 && c && c.stage === 1 && i.turns === 3;
+  }));
+  check('channel water names itself (CHANNEL WATER pop + channel counter)', await pageM.evaluate(() =>
+    window.__sunroot.feel().lastWaterPop === 'CHANNEL WATER' &&
+    window.__sunroot.feel().fxCounts.channel >= 1 &&
+    window.__sunroot.info().watered === 2));
+  await pageM.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, 'm4-channel-1280x720.png') });
+  console.log('render-check: m4 channel shot captured');
+  await contextM.close();
+
+  // --- M4 scorch on plot 10 + frost/scorch HUD on plot 12 ------------------
+  const contextS = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const pageS = await contextS.newPage();
+  pageS.on('console', (msg) => { if (msg.type() === 'error') errors.push(`scorch console: ${msg.text()}`); });
+  pageS.on('pageerror', (err) => errors.push(`scorch pageerror: ${String(err)}`));
+  await pageS.goto(`http://127.0.0.1:${port}/?plot=10`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageS.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await pageS.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('plot 10 HUD shows the scorch countdown (Scorch in 9 turns)', await pageS.evaluate(() =>
+    !document.getElementById('hud-scorch').classList.contains('hidden') &&
+    document.getElementById('hud-scorch').textContent.includes('Scorch in 9 turns')));
+  check('plot 10 HUD shows the frost countdown (Frost in 17 turns)', await pageS.evaluate(() =>
+    !document.getElementById('hud-frost').classList.contains('hidden') &&
+    document.getElementById('hud-frost').textContent.includes('Frost in 17 turns')));
+  // Plant a pumpkin on unshaded (0,0), water it to stage 2, then wait
+  // to the scorch turn (9): the sun wilts it back to stage 1 — and
+  // the missed carrot deadline (8) ends the run the same turn.
+  await pageS.evaluate(() => window.__sunroot.act({ type: 'plant', crop: 'pumpkin', x: 0, y: 0 }));
+  await pageS.evaluate(() => window.__sunroot.act({ type: 'water', x: 0, y: 0 }));
+  await pageS.evaluate(() => window.__sunroot.act({ type: 'water', x: 0, y: 0 }));
+  check('pumpkin reaches stage 2 before the scorch turn', await pageS.evaluate(() => {
+    const p = window.__sunroot.info().plots.find((q) => q.x === 0 && q.y === 0);
+    return p && p.stage === 2 && window.__sunroot.info().turns === 3;
+  }));
+  // Move the cursor off the pumpkin so the WAITED pops land
+  // elsewhere, and space the waits so only the last one is still
+  // visible when the scorch lands.
+  await pageS.evaluate(() => { window.__sunroot.state.cursor = { x: 6, y: 4 }; });
+  for (let i = 0; i < 6; i++) { await pageS.evaluate(() => window.__sunroot.act({ type: 'wait' })); await pageS.waitForTimeout(400); }
+  check('scorch wilts the unshaded pumpkin a stage on turn 9 (2 -> 1)', await pageS.evaluate(() => {
+    const p = window.__sunroot.info().plots.find((q) => q.x === 0 && q.y === 0);
+    return p && p.stage === 1 && window.__sunroot.info().turns === 9;
+  }));
+  check('scorch feedback fires (scorch counter + toast names the scorch)', await pageS.evaluate(() =>
+    window.__sunroot.feel().fxCounts.scorch >= 1 &&
+    document.getElementById('hud-toast').textContent.includes('scorch')));
+  await pageS.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, 'm4-scorch-1280x720.png') });
+  console.log('render-check: m4 scorch shot captured');
+  await pageS.goto(`http://127.0.0.1:${port}/?plot=12`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageS.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await pageS.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  check('plot 12 HUD shows both clocks (Frost in 20, Scorch in 16)', await pageS.evaluate(() =>
+    document.getElementById('hud-frost').textContent.includes('Frost in 20 turns') &&
+    document.getElementById('hud-scorch').textContent.includes('Scorch in 16 turns')));
+  await contextS.close();
 
   // --- portrait framing --------------------------------------------------------------
   const contextP = await browser.newContext({ viewport: { width: 540, height: 1170 }, timezoneId: 'Asia/Bangkok' });
