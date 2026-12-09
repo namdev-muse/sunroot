@@ -510,7 +510,7 @@ function setTool(tool, crop, quiet) {
   if (tool === 'plant') readout.textContent = `Planting ${CROPS[state.plantCrop].name} — click a soil plot. Q changes seed.`;
   else if (tool === 'water') readout.textContent = 'Watering — click a growing crop, or a channel to water every fed plot.';
   else if (tool === 'harvest') readout.textContent = 'Harvesting — click a ripe crop with a market order.';
-  else readout.textContent = 'Pick a tool, then click a plot — or click the picked tool again to act at the cursor.';
+  else readout.textContent = 'Pick a tool, then click a plot — or press Enter to act at the cursor.';
   if (!quiet) sfx.tick();
 }
 
@@ -733,16 +733,20 @@ bind('btn-next', () => startPlot(Math.min(state.plotId + 1, LEVELS.length)));
 bind('btn-complete-menu', () => quitToMenu());
 bind('btn-retry', () => startPlot(state.plotId));
 bind('btn-gameover-menu', () => quitToMenu());
-// Tool buttons: pick the tool; clicking the picked tool again acts
-// at the cursor (Copperdeep M3 lesson — a tool that only selects
-// leaves the player guessing what to do next).
+// Tool buttons: pick the tool, nothing else. An earlier build let
+// clicking the picked tool again act at the cursor (a Copperdeep
+// lesson) — in a one-action-per-turn game that is a footgun: the
+// natural pattern is click-tool, click-cell, repeat, and every
+// re-click silently spent a turn (and a seed) at the cursor — the
+// live M4 playtest's "volunteer" was exactly this phantom action.
+// Keyboard Enter still acts at the cursor (explicit, and it is the
+// only way to act without the mouse).
 function toolButton(id, tool, crop) {
   const el = $(id);
   el.addEventListener('click', () => {
     ensureAudio();
     if (state.phase !== 'playing') return;
-    if (state.tool === tool && (!crop || state.plantCrop === crop)) tryActAtCursor();
-    else setTool(tool, crop);
+    setTool(tool, crop);
   });
   el.addEventListener('mouseenter', () => sfx.tick());
 }
