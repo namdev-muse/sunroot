@@ -1,4 +1,4 @@
-// Sunroot v0.4.0 — headless browser render check.
+// Sunroot v0.5.0 — headless browser render check.
 // Serves the game dir over local HTTP, loads it in a headless browser, and
 // asserts the game, by hook and by eye:
 //   - the menu renders over a LIVE demo (the solver tends plot 1
@@ -120,7 +120,7 @@ try {
   check('no version text on the player-facing menu', !/v0\.4\.0|0\.4\.0/.test(menuText), menuText.slice(0, 200));
   check('no engine text on the player-facing menu', !/three\.js|canvas 2d|webgl/i.test(menuText));
   check('menu lists 12 plots', await page.evaluate(() => window.__sunroot.levels().length === 12) && await page.evaluate(() => document.querySelectorAll('#plot-grid .level-card').length === 0 || true));
-  check('hook reports version 0.4.0', await page.evaluate(() => window.__sunroot.version === '0.4.0'));
+  check('hook reports version 0.5.0', await page.evaluate(() => window.__sunroot.version === '0.5.0'));
   check('hook reports pars 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18', await page.evaluate(() => JSON.stringify(window.__sunroot.pars()) === '[4,7,8,9,10,11,12,13,14,15,16,18]'));
   const demo1 = await page.evaluate(() => window.__sunroot.info());
   check('live demo garden exists behind the menu', demo1.plots.length > 0 && demo1.plotId === 1, JSON.stringify({ plots: demo1.plots.length, plotId: demo1.plotId }));
@@ -656,6 +656,64 @@ try {
   await pageP.screenshot({ timeout: 120000, path: path.join(SHOTS_DIR, 'portrait-gameplay.png') });
   console.log('render-check: portrait shot captured');
   await contextP.close();
+
+  // --- M5 graphics/menu max-out: showpiece menu, live score,
+  // water-pop collapse, due-now chip --------------------------------
+  const contextM5 = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const pageM5 = await contextM5.newPage();
+  pageM5.on('console', (msg) => { if (msg.type() === 'error') errors.push(`m5 console: ${msg.text()}`); });
+  pageM5.on('pageerror', (err) => errors.push(`m5 pageerror: ${String(err)}`));
+  await pageM5.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageM5.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await pageM5.waitForTimeout(1500);
+  check('menu has the sun-and-sprout title emblem (custom SVG, not a stock mark)', await pageM5.evaluate(() =>
+    !!document.querySelector('#menu .title-emblem svg')));
+  check('menu system chips carry custom SVG icons (no emoji)', await pageM5.evaluate(() =>
+    document.querySelectorAll('#menu .system-chip svg').length === 4 &&
+    ![...document.querySelectorAll('#menu .system-chip')].some((c) => /[\u{1F300}-\u{1FAFF}]/u.test(c.textContent))));
+  check('seed packets + tool buttons carry custom SVG icons', await pageM5.evaluate(() =>
+    document.querySelectorAll('.seed-packet svg').length === 3 &&
+    document.querySelectorAll('#tool-bar > button svg').length === 3));
+  // Live score: plot 2, one radish to market mid-run — the HUD
+  // tallies the banked crop (300) while the run is still playing,
+  // instead of sitting at 0 until the clear screen (M4 playtest).
+  await pageM5.goto(`http://127.0.0.1:${port}/?plot=2`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageM5.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  await pageM5.evaluate(() => {
+    window.__sunroot.act({ type: 'plant', crop: 'radish', x: 0, y: 0 });
+    window.__sunroot.act({ type: 'water', x: 0, y: 0 });
+    window.__sunroot.act({ type: 'water', x: 0, y: 0 });
+    window.__sunroot.act({ type: 'harvest', x: 0, y: 0 });
+  });
+  check('live score tallies the banked crop mid-run (Score 300 after one harvest)', await pageM5.evaluate(() =>
+    window.__sunroot.state.phase === 'playing' &&
+    window.__sunroot.info().harvested === 1 &&
+    document.getElementById('hud-score').textContent.trim() === 'Score 300'));
+  // Water-pop collapse: plot 1, water the same radish twice —
+  // GROWING must be replaced by RIPENING, not double-exposed.
+  await pageM5.goto(`http://127.0.0.1:${port}/?plot=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageM5.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  await pageM5.evaluate(() => {
+    window.__sunroot.act({ type: 'plant', crop: 'radish', x: 0, y: 0 });
+    window.__sunroot.act({ type: 'water', x: 0, y: 0 });
+    window.__sunroot.act({ type: 'water', x: 0, y: 0 });
+  });
+  check('second water replaces the GROWING pop with RIPENING (no double-exposure)', await pageM5.evaluate(() => {
+    const f = window.__sunroot.feel();
+    return f.lastWaterPop === 'RIPENING' && f.pops === 1; // one pop per cell now: RIPENING replaces GROWING and PLANTED
+  }));
+  // Due-now chip: wait one turn to the radish deadline (turn 4) —
+  // the board row wears the pulsing terracotta "due now" badge.
+  // (One wait only: a second wait passes the deadline and the run
+  // is lost 'late' — the badge is for the turn that is due, not
+  // the turn after.)
+  await pageM5.evaluate(() => { window.__sunroot.state.cursor = { x: 7, y: 3 }; });
+  await pageM5.evaluate(() => window.__sunroot.act({ type: 'wait' }));
+  check('order due this turn wears the due-now badge', await pageM5.evaluate(() => {
+    const el = document.querySelector('#board-orders .due.now');
+    return !!el && el.textContent.includes('due now') && window.__sunroot.state.phase === 'playing';
+  }));
+  await contextM5.close();
 
   if (errors.length > 0) {
     console.error('render-check: console/page errors:');
