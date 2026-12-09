@@ -1,4 +1,4 @@
-// Sunroot v0.5.0 — size sweep screenshots.
+// Sunroot v1.0.0 — size sweep screenshots.
 // Serves the game dir over local HTTP and captures the menu + gameplay at
 // 1280x720, 2560x1080 and 1080x2340 (portrait), plus the complete screen
 // and plot select at 1280x720. At 1280x720 it also captures a late-game

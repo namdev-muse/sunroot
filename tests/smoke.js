@@ -1,4 +1,4 @@
-// Sunroot v0.5.0 — smoke tests for the pure sim (physics.js).
+// Sunroot v1.0.0 — smoke tests for the pure sim (physics.js).
 // Run: node tests/smoke.js
 import {
   VERSION, LEVELS, TOTAL_PLOTS, CROPS, levelById, parseLevel,
@@ -15,7 +15,7 @@ function check(name, cond, extra) {
 }
 
 console.log('smoke: Sunroot ' + VERSION);
-check('version is 0.5.0', VERSION === '0.5.0', VERSION);
+check('version is 1.0.0', VERSION === '1.0.0', VERSION);
 check('12 levels defined', LEVELS.length === 12);
 check('12 terrace plates (all 12 playable)', TOTAL_PLOTS === 12);
 
