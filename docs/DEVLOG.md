@@ -2,7 +2,9 @@
 
 ## v1.0.0 — Release (2026-12-09)
 
-Release-only milestone. No gameplay, feel or UI code changed from the playtested v0.5.0 build: version bump to 1.0.0 across package.json, physics.js, game.js and the test suites, README status refreshed to the release, and fresh screenshots captured from the release build. The M5 scorecard holds — avg 2.8, no category below 2, hero/world/lighting/UI all at 3 — and the final live playthrough on the pushed v1.0.0 is FUN GO (see below), so the v1.0.0 tag is published.
+Release-only milestone. No gameplay, feel or UI code changed from the playtested v0.5.0 build: version bump to 1.0.0 across package.json, physics.js, game.js and the test suites, README status refreshed to the release, and fresh screenshots captured from the release build. The M5 scorecard holds — avg 2.8, no category below 2, hero/world/lighting/UI all at 3 — and the final live playthrough on the pushed v1.0.0 is FUN GO, so the v1.0.0 tag is published.
+
+**Final live playtest (real mouse clicks, 2026-12-09):** L12 won in 19 turns, Rank S, 2600 (par 18; the solver-certified 18-turn / 2650 line stands — decision bot clears at par via public acts, and M4/M5 human playtests both won it in 18 — this run's hand line took the scorch re-water route instead); L1 cleared in exactly 4 turns, Rank S, 1450. Channel watering, shade costs, the frost/scorch clock and the order deadlines forced real decisions throughout, and the scorch re-water was a genuine late-game twist. Two cosmetic known issues: the loss screen tallies 100 per banked order while the live HUD tallies 300, and the WILTED + CHANNEL WATER floats can overlap on the scorch turn ("WILTEDNEL WATER"). Neither affects play.
 
 **Tests (all green):** smoke 224/224; bot all gates; render-check 104 checks PASS; tail-check 15/15; size sweep PASS at 1280×720 / 2560×1080 / 1080×2340 inspected by eye, plus late-game, fail, frost-fail and motion-sequence captures.
 
