@@ -328,6 +328,9 @@ function endRun() {
     persist();
     // Win bundle: hit-stop + slow-mo + flash + zoom + shockwave ring
     // + gold bursts on every harvested order + the score as a pop.
+    // The score pop is labelled SCORE: a bare "+2650" beside the
+    // harvest's "+300" read as if the last action were worth 2650
+    // (live M5 playtest).
     feel.fxCounts.win++;
     sfx.win();
     feel.hitStopT = 0.12;
@@ -339,7 +342,7 @@ function endRun() {
     for (const p of run.plots.values()) {
       if (p.crop) burst(p.x + 0.5, p.y + 0.5, '#e3c878', 6);
     }
-    pushPop(run.grid.cols / 2, 0.8, '+' + run.score);
+    pushPop(run.grid.cols / 2, 0.8, 'SCORE +' + run.score);
     setTimeout(() => {
       if (state.phase !== 'playing' || state.run !== run) return;
       state.phase = 'complete';
