@@ -1,5 +1,11 @@
 # Sunroot — DEVLOG
 
+## v1.0.0 — Release (2026-12-09)
+
+Release-only milestone. No gameplay, feel or UI code changed from the playtested v0.5.0 build: version bump to 1.0.0 across package.json, physics.js, game.js and the test suites, README status refreshed to the release, and fresh screenshots captured from the release build. The M5 scorecard holds — avg 2.8, no category below 2, hero/world/lighting/UI all at 3 — and the final live playthrough on the pushed v1.0.0 is FUN GO (see below), so the v1.0.0 tag is published.
+
+**Tests (all green):** smoke 224/224; bot all gates; render-check 104 checks PASS; tail-check 15/15; size sweep PASS at 1280×720 / 2560×1080 / 1080×2340 inspected by eye, plus late-game, fail, frost-fail and motion-sequence captures.
+
 ## v0.5.0 — M5 graphics/menu max-out (2026-12-09)
 
 The PEAK pass. Authored crop silhouettes: every crop starts as a two-leaf sprout; radishes grow veined leaves and a red bulb with a root tail; carrots grow feathery barbed fronds and a ringed orange shoulder; pumpkins grow veined vine leaves, curling tendrils, a ribbed fruit and a woody stem; every planted crop sits on a soft soil shadow, and ripe crops breathe a gold glow. Layered backgrounds: five drifting clouds, distant market stalls with striped awnings on the far hill, a wooden fence along the terrace top, a berry hedgerow below the garden, and — on wide screens, where the garden used to sit small in empty hillside — the gardener's potting bench (seed packets, watering can, clay pot) on the left and a market stall (basket of crops, lantern) on the right; in portrait a foreground hill with wildflowers fills the bottom of the frame. Procedural texture: deterministic soil speckle (hash-based, so it never shimmers), terracotta wear streaks on the retaining edges, stone edging and sparkle glints on the channels, mossy rocks with facet lines, layered tree crowns with bark lines and leaf dots. The menu is a showpiece now: a sun-and-sprout emblem, a stitched almanac panel (dashed inner frame), a terracotta gradient Play button, and custom SVG icons everywhere the old emoji lived — system chips, seed packets, tool buttons.
