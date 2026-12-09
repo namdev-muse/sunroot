@@ -1112,8 +1112,11 @@ function draw(run, dt) {
   // Denial markers: a fading red X on the cell the denial named.
   // A cream under-stroke carries it over rock and soil (live M3
   // playtest note — the bare red X was pale and easy to miss).
+  // Full opacity for the first 0.5s, then a fade over 0.9s: a
+  // screenshot taken a beat after the tap still catches it (the
+  // live re-check caught the old 0.9s linear fade nearly gone).
   for (const d of feel.denials) {
-    const k = 1 - d.t / 0.9;
+    const k = d.t < 0.5 ? 1 : Math.max(0, 1 - (d.t - 0.5) / 0.9);
     if (k <= 0) continue;
     ctx.globalAlpha = k;
     const cx0 = px(d.x);
@@ -1139,11 +1142,13 @@ function draw(run, dt) {
   }
   ctx.globalAlpha = 1;
 
-  // Score pops.
+  // Score pops. Same hold-then-fade as the denial markers: full
+  // opacity for the first 0.5s so the words read in a still taken
+  // a beat after the tap, then a 0.9s fade (total life 1.4s).
   ctx.font = `bold ${Math.max(14, cell * 0.38)}px Georgia, serif`;
   ctx.textAlign = 'center';
   for (const pop of feel.pops) {
-    ctx.globalAlpha = Math.max(0, 1 - pop.t / 0.9);
+    ctx.globalAlpha = pop.t < 0.5 ? 1 : Math.max(0, 1 - (pop.t - 0.5) / 0.9);
     // A cream halo behind the words: the pops sit over dark soil
     // and sage hills, where flat terracotta/green text washes out
     // (live M3 playtest note — the pops were easy to miss).
@@ -1195,7 +1200,7 @@ function frame(now) {
   }
   for (let i = feel.pops.length - 1; i >= 0; i--) {
     feel.pops[i].t += rawDt;
-    if (feel.pops[i].t >= 0.9) feel.pops.splice(i, 1);
+    if (feel.pops[i].t >= 1.4) feel.pops.splice(i, 1);
   }
   for (let i = feel.shockwaves.length - 1; i >= 0; i--) {
     feel.shockwaves[i].t += rawDt;
@@ -1207,7 +1212,7 @@ function frame(now) {
   }
   for (let i = feel.denials.length - 1; i >= 0; i--) {
     feel.denials[i].t += rawDt;
-    if (feel.denials[i].t >= 0.9) feel.denials.splice(i, 1);
+    if (feel.denials[i].t >= 1.4) feel.denials.splice(i, 1);
   }
   for (let i = feel.wateredFx.length - 1; i >= 0; i--) {
     feel.wateredFx[i].t += rawDt;
