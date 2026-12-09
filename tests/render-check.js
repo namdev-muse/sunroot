@@ -299,6 +299,25 @@ try {
     const p = window.__sunroot.info().plots.find((q) => q.x === 1 && q.y === 1);
     return p && p.stage === 1;
   }));
+  // M4 regression: re-clicking the picked tool button must NOT act
+  // at the cursor — the old behaviour silently spent a turn (and a
+  // seed) at the cursor on every re-click, which the live M4
+  // playtest read as a phantom "volunteer" planting extra crops.
+  const reClickTurn = await page2.evaluate(() => window.__sunroot.info().turns);
+  const reClickDenied = await page2.evaluate(() => window.__sunroot.feel().fxCounts.denied);
+  await page2.click('#tool-water');
+  await page2.waitForTimeout(300);
+  check('re-clicking the picked Water tool spends no turn', await page2.evaluate((t) =>
+    window.__sunroot.info().turns === t, reClickTurn));
+  check('re-clicking the picked tool fires no denial either', await page2.evaluate((d) =>
+    window.__sunroot.feel().fxCounts.denied === d, reClickDenied));
+  const waterCell2 = await page2.evaluate(() => window.__sunroot.cellScreen(1, 1));
+  await page2.mouse.click(waterCell2.x, waterCell2.y);
+  await page2.waitForFunction(() => window.__sunroot.info().turns === 3, null, { timeout: 5000 });
+  check('the next real cell click still waters (turn 3, radish ripe)', await page2.evaluate(() => {
+    const p = window.__sunroot.info().plots.find((q) => q.x === 1 && q.y === 1);
+    return p && p.stage === 2;
+  }));
   // Wait bundle: a wait is a real turn with visible feedback, not a
   // silent clock tick.
   const waitBefore = await page2.evaluate(() => window.__sunroot.feel().fxCounts.wait);
@@ -424,6 +443,44 @@ try {
     document.getElementById('complete-title').textContent === 'All Plots Clear' &&
     document.getElementById('btn-next').classList.contains('hidden')));
   await context7.close();
+
+  // --- M4 regression: the L12 par line must be executable by real
+  // clicks (tool button once per tool change, then cell clicks) —
+  // the live M4 playtest failed it because re-clicking the picked
+  // tool silently acted at the cursor (phantom plant + turn).
+  const contextC = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
+  const pageC = await contextC.newPage();
+  pageC.on('console', (msg) => { if (msg.type() === 'error') errors.push(`click12 console: ${msg.text()}`); });
+  pageC.on('pageerror', (err) => errors.push(`click12 pageerror: ${String(err)}`));
+  await pageC.goto(`http://127.0.0.1:${port}/?plot=12`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await pageC.waitForFunction(() => window.__sunroot, null, { timeout: 30000 });
+  await pageC.waitForFunction(() => window.__sunroot.state.phase === 'playing', null, { timeout: 5000 });
+  const LINE12 = [
+    ['plant', 'radish', 2, 1], ['plant', 'pumpkin', 3, 2], ['water', null, 2, 2], ['water', null, 2, 2],
+    ['plant', 'radish', 2, 3], ['plant', 'pumpkin', 1, 2], ['water', null, 2, 2], ['harvest', null, 2, 1],
+    ['plant', 'pumpkin', 2, 1], ['water', null, 2, 2], ['water', null, 2, 2], ['water', null, 2, 2],
+    ['harvest', null, 1, 2], ['water', null, 3, 2], ['water', null, 2, 2], ['harvest', null, 2, 1],
+    ['harvest', null, 3, 2], ['harvest', null, 2, 3],
+  ];
+  const TOOL12 = { plant: (c) => '#tool-plant-' + c, water: () => '#tool-water', harvest: () => '#tool-harvest' };
+  let clickFailed = false;
+  for (let i = 0; i < LINE12.length; i++) {
+    const [type, crop, x, y] = LINE12[i];
+    await pageC.click(TOOL12[type](crop));
+    const pt = await pageC.evaluate(([cx, cy]) => window.__sunroot.cellScreen(cx, cy), [x, y]);
+    await pageC.mouse.click(pt.x, pt.y);
+    await pageC.waitForTimeout(150);
+    const info = await pageC.evaluate(() => window.__sunroot.info());
+    if (info.turns !== i + 1) { clickFailed = true; console.error(`click12: step ${i + 1} turn ${info.turns} (expected ${i + 1})`); break; }
+    if (info.phase !== 'playing' && i < LINE12.length - 1) { clickFailed = true; console.error(`click12: run ended early at step ${i + 1}, phase ${info.phase}`); break; }
+  }
+  check('L12 par line executes by real clicks (one turn per action)', !clickFailed);
+  await pageC.waitForFunction(() => window.__sunroot.state.phase === 'complete', null, { timeout: 10000 });
+  check('L12 par line clears by real clicks in exactly 18 turns, Rank S', await pageC.evaluate(() =>
+    window.__sunroot.state.won === true &&
+    window.__sunroot.info().turns === 18 &&
+    document.getElementById('complete-rank').textContent.trim() === 'RANK S'));
+  await contextC.close();
 
   // --- toggles + FPS guard ---------------------------------------------------------
   const contextG = await browser.newContext({ viewport: { width: 1280, height: 720 }, timezoneId: 'Asia/Bangkok' });
