@@ -1,4 +1,4 @@
-// Sunroot v0.4.0 — pure simulation core (no DOM, no Canvas).
+// Sunroot v0.5.0 — pure simulation core (no DOM, no Canvas).
 //
 // A 2D terraced-garden puzzle: a hillside garden of soil plots, rocks,
 // water channels and shade trees. The ONE mechanic: tend the terrace —
@@ -30,7 +30,7 @@
 //       lost. Late levels carry finite frostTurn / scorchTurn so
 //       wasteful watering and deadline-blind play lose there.
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 export const CROPS = {
   radish: { key: 'radish', name: 'Radish', need: 2, color: '#c94f5e', leaf: '#7ba05b', seedCost: 1 },

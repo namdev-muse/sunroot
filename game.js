@@ -1,4 +1,4 @@
-// Sunroot v0.4.0 — game shell (Canvas 2D rendering, screens, feel).
+// Sunroot v0.5.0 — game shell (Canvas 2D rendering, screens, feel).
 // Pure sim lives in physics.js; this file owns presentation + input.
 // M4 depth systems live in the world now: channel watering, shade,
 // scorch and frost — all wired into the sim, the HUD, the garden
@@ -205,12 +205,20 @@ function hideToast() {
   $('hud-toast').classList.add('hidden');
   clearTimeout(toast._t);
 }
-// A pop that repeats at the same cell (WAITED six times in a row,
-// GROWING the same crop twice) refreshes the one already there
-// instead of stacking identical text on top of itself.
+// One pop per cell: a new pop replaces whatever was already
+// there, so the words always name the LATEST event at that cell.
+// (M5 motion capture caught "RIP+300NG": the harvest's +300
+// landed on the still-fading RIPENING pop from the water that
+// ripened the crop — identical-text refresh alone cannot fix
+// different events colliding at one cell.)
 function pushPop(x, y, text, color) {
-  const ex = feel.pops.find((p) => p.x === x && p.y === y && p.text === text);
-  if (ex) { ex.t = 0; if (color) ex.color = color; return; }
+  for (let i = feel.pops.length - 1; i >= 0; i--) {
+    const p = feel.pops[i];
+    if (p.x === x && p.y === y) {
+      if (p.text === text) { p.t = 0; if (color) p.color = color; return; }
+      feel.pops.splice(i, 1);
+    }
+  }
   feel.pops.push({ x, y, text, color, t: 0 });
 }
 
@@ -444,7 +452,11 @@ function updateHud() {
   fill.style.width = `${Math.max(0, (left / run.level.budget) * 100)}%`;
   fill.classList.toggle('low', left <= 2);
   $('hud-time').textContent = `Time ${formatTime(state.elapsed)}`;
-  $('hud-score').textContent = `Score ${run.score}`;
+  // Live score (M5): the HUD tallies the crops banked so far (300
+  // each — the same crop value the clear screen totals), so the
+  // number moves with every harvest instead of sitting at 0 all
+  // run (M4 playtest). The clear bonus + spare turns join at win.
+  $('hud-score').textContent = `Score ${run.phase === 'playing' ? run.harvested * 300 : run.score}`;
   // Seed packets.
   for (const crop of CROP_ORDER) {
     const el = $('tool-plant-' + crop);
@@ -460,7 +472,7 @@ function updateHud() {
     row.className = 'board-order' + (o.done ? ' done' : '');
     const dueIn = o.deadline - run.turn;
     const dueText = o.done ? '✓ done'
-      : dueIn <= 0 ? 'due now'
+      : dueIn <= 0 ? '⚠ due now'
       : `due in ${dueIn}`;
     const dueClass = o.done ? '' : dueIn <= 0 ? 'due now' : dueIn <= 2 ? 'due urgent' : 'due';
     row.innerHTML = `<span class="order-crop"><span class="crop-dot" style="background:${CROPS[o.crop].color}"></span>${CROPS[o.crop].name}</span>` +
@@ -869,61 +881,145 @@ function drawCrop(gx, gy, crop, stage, cell, now, px, py) {
   // Ripe crops breathe gold.
   if (ripe) {
     const pulse = 1 + 0.08 * Math.sin(now * 4 + gx * 2 + gy);
+    // Soft gold glow behind the ripe crop (M5): the harvestable
+    // crop reads as a reward at a glance, not just a ring.
+    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, cell * 0.55);
+    glow.addColorStop(0, 'rgba(217,164,65,0.4)');
+    glow.addColorStop(1, 'rgba(217,164,65,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, cell * 0.55, 0, Math.PI * 2);
+    ctx.fill();
     ctx.strokeStyle = 'rgba(217,164,65,0.85)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(0, 0, cell * 0.36 * pulse, 0, Math.PI * 2);
     ctx.stroke();
   }
-  if (crop === 'radish') {
-    // Leaves first, then the red bulb shouldering out of the soil.
+  // Sprout (M5): every crop starts as two leaves shouldering out
+  // of the soil — the garden reads as growing, not as empty soil
+  // with a dot.
+  if (stage === 0) {
     ctx.strokeStyle = def.leaf;
     ctx.lineWidth = 3 * s;
     ctx.lineCap = 'round';
-    for (const [dx, len] of [[-0.14, 0.3], [0, 0.38], [0.14, 0.3]]) {
+    for (const dir of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0.06 * cell);
+      ctx.quadraticCurveTo(dir * cell * 0.12, -cell * 0.16, dir * cell * 0.2, -cell * 0.22);
+      ctx.stroke();
+    }
+    ctx.fillStyle = def.leaf;
+    ctx.beginPath();
+    ctx.arc(0, 0.06 * cell, cell * 0.045, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  if (crop === 'radish') {
+    // Three leaves, each with a midrib vein, then the red bulb
+    // shouldering out of the soil with a root tail.
+    const leaves = [[-0.14, 0.3], [0, 0.38], [0.14, 0.3]];
+    for (const [dx, len] of leaves) {
+      ctx.strokeStyle = def.leaf;
+      ctx.lineWidth = 3 * s;
+      ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(dx * cell, -0.05 * cell);
       ctx.quadraticCurveTo(dx * cell * 1.4, -len * cell, dx * cell * 1.8, (-len - 0.08) * cell);
       ctx.stroke();
-    }
-    if (stage >= 1) {
-      ctx.fillStyle = '#c94f5e';
+      // Midrib vein: a darker line down the leaf's curve.
+      ctx.strokeStyle = 'rgba(46,30,16,0.35)';
+      ctx.lineWidth = 1 * s;
       ctx.beginPath();
-      ctx.arc(0, 0.12 * cell, cell * (stage >= 2 ? 0.2 : 0.13), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.beginPath();
-      ctx.arc(-cell * 0.06, 0.06 * cell, cell * 0.05, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(dx * cell, -0.06 * cell);
+      ctx.quadraticCurveTo(dx * cell * 1.4, (-len * 0.7) * cell, dx * cell * 1.7, (-len - 0.05) * cell);
+      ctx.stroke();
     }
+    const r = cell * (stage >= 2 ? 0.21 : 0.14);
+    // Root tail first, so the bulb sits over it.
+    ctx.strokeStyle = '#e8b7a0';
+    ctx.lineWidth = 2 * s;
+    ctx.beginPath();
+    ctx.moveTo(0, 0.12 * cell + r * 0.7);
+    ctx.quadraticCurveTo(cell * 0.03, 0.12 * cell + r + cell * 0.1, 0, 0.12 * cell + r + cell * 0.16);
+    ctx.stroke();
+    ctx.fillStyle = '#c94f5e';
+    ctx.beginPath();
+    ctx.arc(0, 0.12 * cell, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath();
+    ctx.arc(-r * 0.35, 0.12 * cell - r * 0.35, r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
   } else if (crop === 'carrot') {
-    // Feathery leaves; the orange top shows as it ripens.
-    ctx.strokeStyle = def.leaf;
-    ctx.lineWidth = 2.5 * s;
+    // Feathery leaves: five fronds, each with side barbs; the
+    // orange shoulder shows as it ripens, ringed like a real carrot.
     ctx.lineCap = 'round';
     for (let i = -2; i <= 2; i++) {
       const spread = i * 0.09;
       const len = 0.22 + (stage >= 2 ? 0.12 : 0) + (i === 0 ? 0.08 : 0);
+      ctx.strokeStyle = def.leaf;
+      ctx.lineWidth = 2.5 * s;
       ctx.beginPath();
       ctx.moveTo(0, -0.02 * cell);
       ctx.quadraticCurveTo(spread * cell, -len * cell * 0.6, spread * cell * 1.6, -len * cell);
       ctx.stroke();
+      // Barbs: short strokes off the frond's midrib.
+      ctx.strokeStyle = 'rgba(79,112,56,0.8)';
+      ctx.lineWidth = 1.2 * s;
+      for (const f of [0.35, 0.65]) {
+        const bx = spread * cell * f * 1.2;
+        const by = -0.02 * cell - len * cell * 0.6 * f;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - cell * 0.05, by - cell * 0.05);
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx + cell * 0.05, by - cell * 0.05);
+        ctx.stroke();
+      }
     }
     if (stage >= 2) {
+      const depth = stage >= 3 ? 0.3 : 0.18;
       ctx.fillStyle = '#e07b39';
       ctx.beginPath();
       ctx.moveTo(-cell * 0.12, 0.02 * cell);
-      ctx.quadraticCurveTo(0, (stage >= 3 ? 0.3 : 0.18) * cell, cell * 0.12, 0.02 * cell);
+      ctx.quadraticCurveTo(0, depth * cell, cell * 0.12, 0.02 * cell);
       ctx.closePath();
       ctx.fill();
+      // Shoulder rings.
+      ctx.strokeStyle = 'rgba(154,74,44,0.55)';
+      ctx.lineWidth = 1.2 * s;
+      for (const f of [0.4, 0.7]) {
+        ctx.beginPath();
+        ctx.moveTo(-cell * 0.12 * (1 - f * 0.4), 0.02 * cell + depth * cell * f * 0.7);
+        ctx.quadraticCurveTo(0, 0.02 * cell + depth * cell * f, cell * 0.12 * (1 - f * 0.4), 0.02 * cell + depth * cell * f * 0.7);
+        ctx.stroke();
+      }
     }
   } else if (crop === 'pumpkin') {
-    // Broad vine leaves; the fruit swells orange through the stages.
+    // Broad vine leaves with veins, curling tendrils, and the fruit
+    // swelling orange through the stages, ribbed with a woody stem.
     ctx.fillStyle = def.leaf;
     for (const [dx, dy] of [[-0.2, -0.12], [0.2, -0.12], [0, -0.2]]) {
       ctx.beginPath();
       ctx.ellipse(dx * cell, dy * cell, cell * 0.13, cell * 0.09, dx * 0.8, 0, Math.PI * 2);
       ctx.fill();
+      // Leaf vein.
+      ctx.strokeStyle = 'rgba(46,30,16,0.3)';
+      ctx.lineWidth = 1 * s;
+      ctx.beginPath();
+      ctx.moveTo(dx * cell - cell * 0.08, dy * cell + cell * 0.04);
+      ctx.lineTo(dx * cell + cell * 0.08, dy * cell - cell * 0.05);
+      ctx.stroke();
+    }
+    // Tendril curls.
+    ctx.strokeStyle = '#8fae6b';
+    ctx.lineWidth = 1.8 * s;
+    for (const [tx, ty, dir] of [[0.26, -0.05, 1], [-0.26, -0.02, -1]]) {
+      ctx.beginPath();
+      ctx.arc(tx * cell + dir * cell * 0.04, ty * cell, cell * 0.05, 0, Math.PI * 1.5);
+      ctx.stroke();
     }
     if (stage >= 2) {
       const r = cell * (stage === 2 ? 0.1 : stage === 3 ? 0.17 : 0.24);
@@ -939,10 +1035,24 @@ function drawCrop(gx, gy, crop, stage, cell, now, px, py) {
           ctx.ellipse(0, 0.1 * cell, r * 0.55, r * (1 - Math.abs(off) * 0.3), 0, -Math.PI / 2 + off, Math.PI / 2 + off);
           ctx.stroke();
         }
+        // Woody stem.
+        ctx.strokeStyle = '#5d3d24';
+        ctx.lineWidth = 2.5 * s;
+        ctx.beginPath();
+        ctx.moveTo(0, 0.1 * cell - r);
+        ctx.quadraticCurveTo(cell * 0.03, 0.1 * cell - r - cell * 0.08, cell * 0.06, 0.1 * cell - r - cell * 0.1);
+        ctx.stroke();
       }
     }
   }
   ctx.restore();
+}
+
+// Deterministic 0..1 hash for texture speckle — same cell, same
+// speckle every frame (no Math.random in draw: it would shimmer).
+function hash01(a, b, i) {
+  const h = (a * 73856093) ^ (b * 19349663) ^ (i * 83492791);
+  return ((h >>> 0) % 1000) / 1000;
 }
 
 function draw(run, dt) {
@@ -951,7 +1061,7 @@ function draw(run, dt) {
   const now = performance.now() / 1000;
   const level = run.level;
   const grid = run.grid;
-  const { cell, ox, oy } = computeLayout(level);
+  const { cell, ox, oy, gw, gh, portrait } = computeLayout(level);
   const px = (gx) => ox + gx * cell;
   const py = (gy) => oy + gy * cell;
 
@@ -962,6 +1072,54 @@ function draw(run, dt) {
   sky.addColorStop(1, '#f2e3c0');
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, W, H);
+
+  // Drifting clouds (M5): soft white puffs crossing the sky at
+  // different speeds — the menu's live garden has weather now.
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  for (let i = 0; i < 5; i++) {
+    const span = W + cell * 6;
+    const cx = ((i * 0.23 * W + now * cell * 0.12 * (1 + i * 0.2)) % span) - cell * 3;
+    const cy = H * (0.05 + i * 0.035);
+    const r = cell * (0.5 + (i % 3) * 0.18);
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, r, r * 0.45, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx + r * 0.7, cy + r * 0.08, r * 0.7, r * 0.35, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx - r * 0.7, cy + r * 0.1, r * 0.6, r * 0.32, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Distant market stalls (M5): striped awnings on the far hill —
+  // the market the board sells to, visible at the garden's edges.
+  for (const fx of [0.06, 0.9]) {
+    const sx = W * fx;
+    const sy = oy - cell * 0.42;
+    const sw = cell * 1.5;
+    const sh = cell * 0.9;
+    ctx.fillStyle = '#7a5a3a';
+    ctx.fillRect(sx - sw / 2, sy, cell * 0.06, sh);
+    ctx.fillRect(sx + sw / 2 - cell * 0.06, sy, cell * 0.06, sh);
+    // Striped awning: terracotta / straw.
+    for (let i = 0; i < 6; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#c0653f' : '#e3c878';
+      ctx.beginPath();
+      ctx.moveTo(sx - sw / 2 + (sw * i) / 6, sy);
+      ctx.lineTo(sx - sw / 2 + (sw * (i + 1)) / 6, sy);
+      ctx.lineTo(sx - sw / 2 + (sw * (i + 1)) / 6 + cell * 0.08, sy - cell * 0.28);
+      ctx.lineTo(sx - sw / 2 + (sw * i) / 6 + cell * 0.08, sy - cell * 0.28);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#8a6a48';
+    ctx.fillRect(sx - sw * 0.4, sy + sh * 0.55, sw * 0.8, cell * 0.1);
+    ctx.fillStyle = '#c94f5e';
+    ctx.beginPath();
+    ctx.arc(sx - sw * 0.15, sy + sh * 0.5, cell * 0.07, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e09a2b';
+    ctx.beginPath();
+    ctx.arc(sx + sw * 0.12, sy + sh * 0.5, cell * 0.07, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // Sun: crosses the sky as the turn budget burns; drifts in the menu.
   const progress = state.phase === 'playing' || state.phase === 'pause'
@@ -1010,6 +1168,25 @@ function draw(run, dt) {
   ctx.scale(zoom, zoom);
   ctx.translate(-W / 2, -H / 2);
 
+  // Fence (M5): wooden posts + rails along the terrace top edge —
+  // the garden's boundary, drawn with the garden (inside shake).
+  ctx.strokeStyle = '#7a5a3a';
+  ctx.fillStyle = '#8a6a48';
+  const fenceY = oy - cell * 0.18;
+  ctx.lineWidth = Math.max(2, cell * 0.045);
+  ctx.beginPath();
+  ctx.moveTo(ox - cell * 0.3, fenceY - cell * 0.12);
+  ctx.lineTo(ox + gw + cell * 0.3, fenceY - cell * 0.12);
+  ctx.moveTo(ox - cell * 0.3, fenceY + cell * 0.02);
+  ctx.lineTo(ox + gw + cell * 0.3, fenceY + cell * 0.02);
+  ctx.stroke();
+  for (let fx = ox - cell * 0.3; fx <= ox + gw + cell * 0.3; fx += cell * 0.8) {
+    ctx.fillRect(fx - cell * 0.03, fenceY - cell * 0.3, cell * 0.06, cell * 0.36);
+    ctx.beginPath();
+    ctx.arc(fx, fenceY - cell * 0.3, cell * 0.03, Math.PI, 0);
+    ctx.fill();
+  }
+
   // Terrace bands: each row is a soil terrace with a terracotta
   // retaining edge; straw path between rows.
   for (let y = 0; y < grid.rows; y++) {
@@ -1020,6 +1197,61 @@ function draw(run, dt) {
     ctx.fillRect(ox - cell * 0.08, bandY + cell - cell * 0.1, cell * (grid.cols + 0.16), cell * 0.1);
     ctx.fillStyle = 'rgba(227,200,120,0.5)';
     ctx.fillRect(ox - cell * 0.08, bandY + cell - cell * 0.13, cell * (grid.cols + 0.16), cell * 0.03);
+    // Terracotta wear (M5): darker streaks down the retaining
+    // edge, deterministic per row so the wall reads handmade.
+    ctx.fillStyle = 'rgba(90,40,20,0.35)';
+    for (let i = 0; i < 5; i++) {
+      const wx = ox - cell * 0.08 + hash01(y, i, 3) * cell * (grid.cols + 0.16);
+      ctx.fillRect(wx, bandY + cell - cell * 0.1, Math.max(1.5, cell * 0.02), cell * (0.04 + hash01(y, i, 7) * 0.06));
+    }
+  }
+
+  // Hedgerow (M5): a row of berry bushes below the garden, where
+  // the terrace meets the path — drawn only when the tool bar
+  // leaves room for it.
+  const hedgeY = oy + gh + cell * 0.45;
+  if (hedgeY < H - cell * 0.9) {
+    for (let hx = ox - cell * 0.2; hx <= ox + gw + cell * 0.2; hx += cell * 0.55) {
+      const hr = cell * (0.26 + hash01(Math.round(hx), 5, 1) * 0.08);
+      ctx.fillStyle = '#4f7038';
+      ctx.beginPath();
+      ctx.arc(hx, hedgeY, hr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5d8146';
+      ctx.beginPath();
+      ctx.arc(hx - hr * 0.3, hedgeY - hr * 0.25, hr * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c94f5e';
+      for (let b = 0; b < 3; b++) {
+        ctx.beginPath();
+        ctx.arc(hx + (hash01(Math.round(hx), b, 9) - 0.5) * hr * 1.4, hedgeY + (hash01(Math.round(hx), b, 4) - 0.5) * hr, cell * 0.035, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Foreground hill (M5): in portrait the garden is width-bound
+  // and a flat green band sat below it — a low foreground hill
+  // with wildflowers gives the bottom of the frame its own layer
+  // instead of empty lawn.
+  if (portrait) {
+    const hillTop = H - cell * 2.2;
+    ctx.fillStyle = '#6d8f57';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(0, hillTop + cell * 0.4);
+    ctx.quadraticCurveTo(W * 0.5, hillTop - cell * 0.6, W, hillTop + cell * 0.3);
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+    for (let i = 0; i < 14; i++) {
+      const fx = hash01(i, 13, 2) * W;
+      const fy = hillTop + cell * (0.3 + hash01(i, 7, 5) * 1.4);
+      ctx.fillStyle = ['#c94f5e', '#e3c878', '#f7efdd'][i % 3];
+      ctx.beginPath();
+      ctx.arc(fx, fy, cell * 0.045, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   // Cells.
@@ -1045,12 +1277,29 @@ function draw(run, dt) {
         ctx.lineTo(x0 + cell * 0.88, y0 + (cell * i) / 4);
         ctx.stroke();
       }
-      // Shade wash (M4): a shaded plot reads cool and still — the
-      // tree's shadow is the reason it drinks twice as slow.
+      // Soil speckle (M5): deterministic pebbles + crumbs so no
+      // two plots share the same flat fill.
+      for (let i = 0; i < 4; i++) {
+        const sx = x0 + cell * (0.12 + hash01(c.x, c.y, i) * 0.76);
+        const sy = y0 + cell * (0.12 + hash01(c.x, c.y, i + 11) * 0.76);
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(46,30,16,0.28)' : 'rgba(247,239,221,0.14)';
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(1, cell * 0.025), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Shade wash (M4, deepened M5): a shaded plot reads cool and
+      // still — the tree's shadow is the reason it drinks twice as
+      // slow. M4's wash was too subtle to read as a mechanic, so
+      // the wash is darker now and dappled with leaf-shadow blobs.
       if (shadeAt(level, c.x, c.y)) {
-        ctx.fillStyle = 'rgba(58,84,120,0.22)';
+        ctx.fillStyle = 'rgba(58,84,120,0.36)';
         ctx.beginPath();
         ctx.roundRect(x0 + 2, y0 + 2, cell - 4, cell - 4, cell * 0.08);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(40,60,90,0.22)';
+        ctx.beginPath();
+        ctx.ellipse(x0 + cell * 0.3, y0 + cell * 0.32, cell * 0.2, cell * 0.13, 0.4, 0, Math.PI * 2);
+        ctx.ellipse(x0 + cell * 0.68, y0 + cell * 0.68, cell * 0.22, cell * 0.14, -0.3, 0, Math.PI * 2);
         ctx.fill();
       }
       if (drinking) {
@@ -1077,12 +1326,31 @@ function draw(run, dt) {
       ctx.lineTo(x0 + cell * 0.68, y0 + cell * 0.42);
       ctx.closePath();
       ctx.fill();
+      // Moss on the shaded side + a facet line (M5 texture).
+      ctx.fillStyle = 'rgba(79,112,56,0.55)';
+      ctx.beginPath();
+      ctx.ellipse(x0 + cell * 0.62, y0 + cell * 0.62, cell * 0.16, cell * 0.09, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(58,44,30,0.35)';
+      ctx.lineWidth = Math.max(1, cell * 0.02);
+      ctx.beginPath();
+      ctx.moveTo(x0 + cell * 0.5, y0 + cell * 0.15);
+      ctx.lineTo(x0 + cell * 0.48, y0 + cell * 0.8);
+      ctx.stroke();
     } else if (c.kind === '~') {
       // Sky-blue channel with animated shimmer.
       ctx.fillStyle = '#6fb7d9';
       ctx.beginPath();
       ctx.roundRect(x0 + 2, y0 + 2, cell - 4, cell - 4, cell * 0.08);
       ctx.fill();
+      // Stone edging (M5): small stones along the channel's sides.
+      ctx.fillStyle = '#a89a86';
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.arc(x0 + cell * 0.08, y0 + cell * (0.2 + i * 0.3), cell * 0.05, 0, Math.PI * 2);
+        ctx.arc(x0 + cell * 0.92, y0 + cell * (0.35 + i * 0.3), cell * 0.05, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.strokeStyle = 'rgba(255,255,255,0.7)';
       ctx.lineWidth = Math.max(1, cell * 0.04);
       for (let i = 0; i < 2; i++) {
@@ -1092,14 +1360,40 @@ function draw(run, dt) {
         ctx.quadraticCurveTo(x0 + cell * 0.5, yy - cell * 0.06, x0 + cell * 0.8, yy);
         ctx.stroke();
       }
+      // Sparkle glints riding the flow (M5).
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      for (let i = 0; i < 2; i++) {
+        const glint = 0.5 + 0.5 * Math.sin(now * 3 + c.x * 2 + c.y + i * 2.4);
+        ctx.globalAlpha = 0.25 + 0.6 * glint;
+        ctx.beginPath();
+        ctx.arc(x0 + cell * (0.3 + i * 0.4), y0 + cell * (0.5 + 0.2 * Math.sin(now * 2 + i)), cell * 0.04, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     } else if (c.kind === 'T') {
-      // Old shade tree: trunk + three-canopy crown.
+      // Old shade tree: barked trunk + layered five-canopy crown
+      // (M5: two extra canopy lobes + leaf dots so the crown reads
+      // as foliage, not three flat circles).
       ctx.fillStyle = '#5d3d24';
       ctx.fillRect(x0 + cell * 0.44, y0 + cell * 0.5, cell * 0.12, cell * 0.42);
+      ctx.strokeStyle = 'rgba(46,30,16,0.5)';
+      ctx.lineWidth = Math.max(1, cell * 0.02);
+      ctx.beginPath();
+      ctx.moveTo(x0 + cell * 0.47, y0 + cell * 0.55);
+      ctx.lineTo(x0 + cell * 0.45, y0 + cell * 0.88);
+      ctx.moveTo(x0 + cell * 0.53, y0 + cell * 0.55);
+      ctx.lineTo(x0 + cell * 0.55, y0 + cell * 0.88);
+      ctx.stroke();
       ctx.fillStyle = '#4f7038';
-      for (const [dx, dy, r] of [[-0.18, -0.18, 0.22], [0.18, -0.18, 0.22], [0, -0.32, 0.26]]) {
+      for (const [dx, dy, r] of [[-0.18, -0.18, 0.22], [0.18, -0.18, 0.22], [0, -0.32, 0.26], [-0.08, -0.08, 0.18], [0.1, -0.06, 0.17]]) {
         ctx.beginPath();
         ctx.arc(x0 + cell * (0.5 + dx), y0 + cell * (0.5 + dy), cell * r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#5d8146';
+      for (const [dx, dy] of [[-0.12, -0.3], [0.14, -0.28], [0, -0.4]]) {
+        ctx.beginPath();
+        ctx.arc(x0 + cell * (0.5 + dx), y0 + cell * (0.5 + dy), cell * 0.07, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.fillStyle = 'rgba(255,255,255,0.18)';
@@ -1112,6 +1406,116 @@ function draw(run, dt) {
       ctx.ellipse(x0 + cell * 0.5, y0 + cell * 0.95, cell * 0.55, cell * 0.12, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+  }
+
+  // Flanking scenery (M5): on wide screens the garden used to sit
+  // small in a large empty hillside (M1/M4 carry). Where a side band
+  // is wide enough, it holds the gardener's potting bench (left)
+  // and a market stall (right) — the garden's world, not empty sky.
+  const leftBand = ox;
+  const rightBand = W - (ox + gw);
+  const bandNeed = cell * 2.2;
+  if (leftBand > bandNeed) {
+    const bx = ox / 2;
+    const by = oy + gh * 0.45;
+    const bw = cell * 1.7;
+    // Bench: wooden top + legs + shelf.
+    ctx.fillStyle = '#8a6a48';
+    ctx.fillRect(bx - bw / 2, by, bw, cell * 0.12);
+    ctx.fillStyle = '#6b4a2f';
+    ctx.fillRect(bx - bw / 2 + cell * 0.06, by + cell * 0.12, cell * 0.08, cell * 0.5);
+    ctx.fillRect(bx + bw / 2 - cell * 0.14, by + cell * 0.12, cell * 0.08, cell * 0.5);
+    ctx.fillStyle = '#7a5a3a';
+    ctx.fillRect(bx - bw / 2 + cell * 0.06, by + cell * 0.38, bw - cell * 0.12, cell * 0.07);
+    // Seed packets on the bench (radish / carrot / pumpkin colours).
+    const packetCols = ['#c94f5e', '#e07b39', '#e09a2b'];
+    for (let i = 0; i < 3; i++) {
+      const px0 = bx - bw / 2 + cell * 0.12 + i * cell * 0.5;
+      ctx.fillStyle = packetCols[i];
+      ctx.beginPath();
+      ctx.roundRect(px0, by - cell * 0.42, cell * 0.38, cell * 0.42, cell * 0.04);
+      ctx.fill();
+      ctx.fillStyle = '#f7efdd';
+      ctx.fillRect(px0 + cell * 0.06, by - cell * 0.3, cell * 0.26, cell * 0.05);
+      ctx.fillRect(px0 + cell * 0.06, by - cell * 0.18, cell * 0.26, cell * 0.05);
+    }
+    // Watering can beside the bench.
+    ctx.fillStyle = '#6fb7d9';
+    ctx.beginPath();
+    ctx.roundRect(bx + bw / 2 - cell * 0.5, by - cell * 0.34, cell * 0.5, cell * 0.34, cell * 0.06);
+    ctx.fill();
+    ctx.strokeStyle = '#6fb7d9';
+    ctx.lineWidth = Math.max(2, cell * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(bx + bw / 2 - cell * 0.5, by - cell * 0.26);
+    ctx.lineTo(bx + bw / 2 - cell * 0.78, by - cell * 0.05);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(bx + bw / 2 - cell * 0.02, by - cell * 0.3, cell * 0.09, 0, Math.PI * 2);
+    ctx.stroke();
+    // Clay pot under the bench.
+    ctx.fillStyle = '#c0653f';
+    ctx.beginPath();
+    ctx.moveTo(bx - cell * 0.2, by + cell * 0.62);
+    ctx.lineTo(bx + cell * 0.2, by + cell * 0.62);
+    ctx.lineTo(bx + cell * 0.13, by + cell * 0.92);
+    ctx.lineTo(bx - cell * 0.13, by + cell * 0.92);
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (rightBand > bandNeed + cell * 1.6) {
+    // The market board (DOM) occupies the top-right; the stall
+    // stands below it, centred on the garden's middle height.
+    const sx = ox + gw + (rightBand - cell * 1.6) / 2 + cell * 0.8;
+    const sy = oy + gh * 0.35;
+    const sw = cell * 1.9;
+    ctx.fillStyle = '#7a5a3a';
+    ctx.fillRect(sx - sw / 2, sy, cell * 0.07, cell * 1.5);
+    ctx.fillRect(sx + sw / 2 - cell * 0.07, sy, cell * 0.07, cell * 1.5);
+    for (let i = 0; i < 6; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#c0653f' : '#e3c878';
+      ctx.beginPath();
+      ctx.moveTo(sx - sw / 2 + (sw * i) / 6, sy + cell * 0.1);
+      ctx.lineTo(sx - sw / 2 + (sw * (i + 1)) / 6, sy + cell * 0.1);
+      ctx.lineTo(sx - sw / 2 + (sw * (i + 1)) / 6 + cell * 0.1, sy - cell * 0.3);
+      ctx.lineTo(sx - sw / 2 + (sw * i) / 6 + cell * 0.1, sy - cell * 0.3);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#8a6a48';
+    ctx.fillRect(sx - sw * 0.45, sy + cell * 0.95, sw * 0.9, cell * 0.14);
+    // Basket of crops on the counter.
+    ctx.fillStyle = '#a87c4a';
+    ctx.beginPath();
+    ctx.moveTo(sx - cell * 0.3, sy + cell * 0.95);
+    ctx.lineTo(sx + cell * 0.3, sy + cell * 0.95);
+    ctx.lineTo(sx + cell * 0.22, sy + cell * 0.72);
+    ctx.lineTo(sx - cell * 0.22, sy + cell * 0.72);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#c94f5e';
+    ctx.beginPath();
+    ctx.arc(sx - cell * 0.14, sy + cell * 0.68, cell * 0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e09a2b';
+    ctx.beginPath();
+    ctx.arc(sx + cell * 0.02, sy + cell * 0.66, cell * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e07b39';
+    ctx.beginPath();
+    ctx.arc(sx + cell * 0.17, sy + cell * 0.68, cell * 0.07, 0, Math.PI * 2);
+    ctx.fill();
+    // Lantern hanging from the stall.
+    ctx.strokeStyle = '#5d3d24';
+    ctx.lineWidth = Math.max(1.5, cell * 0.03);
+    ctx.beginPath();
+    ctx.moveTo(sx + sw * 0.3, sy - cell * 0.28);
+    ctx.lineTo(sx + sw * 0.3, sy - cell * 0.05);
+    ctx.stroke();
+    ctx.fillStyle = '#ffd678';
+    ctx.beginPath();
+    ctx.arc(sx + sw * 0.3, sy + cell * 0.02, cell * 0.07, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // Channel-feed highlight (M4): with the water tool picked, the
@@ -1135,6 +1539,12 @@ function draw(run, dt) {
   // Crops.
   for (const p of run.plots.values()) {
     if (!p.crop) continue;
+    // Soil shadow (M5): a soft dark ellipse grounds the crop on
+    // its plot, so the plant reads as standing in the soil.
+    ctx.fillStyle = 'rgba(46,30,16,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(px(p.x + 0.5), py(p.y + 0.78), cell * 0.3, cell * 0.09, 0, 0, Math.PI * 2);
+    ctx.fill();
     const pop = feel.growPops.find((g) => g.x === p.x + 0.5 && g.y === p.y + 0.5);
     const bounce = pop ? 1 + 0.25 * Math.max(0, 1 - pop.t / 0.4) : 1;
     ctx.save();
@@ -1156,18 +1566,25 @@ function draw(run, dt) {
     }
     // Water gauge (M4): one droplet pip per watered turn the crop
     // still owes — filled as it drinks. A shaded crop owes twice
-    // as many, and a banked shade tick fills one pip.
+    // as many, and a banked shade tick fills one pip. M5: bigger
+    // pips, and an 8-pip row wraps to two rows of four — the single
+    // tight row was unreadable at a glance (M4 playtest).
     if (p.stage < CROPS[p.crop].need) {
       const shaded = shadeAt(level, p.x, p.y);
       const total = shaded ? CROPS[p.crop].need * 2 : CROPS[p.crop].need;
       const filled = shaded ? p.stage * 2 + (p.shade || 0) : p.stage;
-      const pipR = Math.max(2, cell * 0.05);
-      const gap = pipR * 2 + 2;
-      const startX = px(p.x + 0.5) - ((total - 1) * gap) / 2;
-      const pipY = py(p.y + 1) - cell * 0.08;
+      const pipR = Math.max(2.5, cell * 0.062);
+      const gap = pipR * 2 + 3;
+      const perRow = total > 4 ? Math.ceil(total / 2) : total;
+      const rows = total > 4 ? 2 : 1;
       for (let i = 0; i < total; i++) {
+        const row = Math.floor(i / perRow);
+        const col = i % perRow;
+        const inRow = row === rows - 1 && rows > 1 && total % perRow !== 0 ? total % perRow : perRow;
+        const pipX = px(p.x + 0.5) + (col - (inRow - 1) / 2) * gap;
+        const pipY = py(p.y + 1) - cell * 0.08 - (rows - 1 - row) * gap;
         ctx.beginPath();
-        ctx.arc(startX + i * gap, pipY, pipR, 0, Math.PI * 2);
+        ctx.arc(pipX, pipY, pipR, 0, Math.PI * 2);
         if (i < filled) { ctx.fillStyle = '#6fb7d9'; ctx.fill(); }
         else { ctx.strokeStyle = 'rgba(111,183,217,0.9)'; ctx.lineWidth = 1.5; ctx.stroke(); }
       }
@@ -1262,16 +1679,17 @@ function draw(run, dt) {
   // hollow ghost. Full opacity for the first second, then a 0.9s
   // fade (total life 1.9s), so a still taken a beat after the tap
   // catches the words solid.
-  ctx.font = `bold ${Math.max(14, cell * 0.38)}px Georgia, serif`;
+  ctx.font = `bold ${Math.max(14, cell * 0.32)}px Georgia, serif`;
   ctx.textAlign = 'center';
   for (const pop of feel.pops) {
     ctx.globalAlpha = pop.t < 1.0 ? 1 : Math.max(0, 1 - (pop.t - 1.0) / 0.9);
     // A long pop ("CHANNEL WATER") must not span the garden and
-    // clip the HUD: scale the font down so it fits ~2.4 cells.
-    let size = Math.max(14, cell * 0.38);
+    // clip the HUD: scale the font down so it fits ~2.2 cells.
+    // M5: pops shrank a touch — "PLANTED" read oversized (M4 playtest).
+    let size = Math.max(14, cell * 0.32);
     ctx.font = `bold ${size}px Georgia, serif`;
     let w = ctx.measureText(pop.text).width;
-    const maxW = cell * 2.4;
+    const maxW = cell * 2.2;
     if (w > maxW) {
       size = Math.max(12, size * maxW / w);
       ctx.font = `bold ${size}px Georgia, serif`;
@@ -1292,6 +1710,16 @@ function draw(run, dt) {
   }
   ctx.globalAlpha = 1;
   ctx.restore();
+
+  // Sunlight wash (M5): a warm glow that follows the sun across
+  // the sky, so the light has a direction and the garden warms as
+  // the day burns down. Kept faint — the HUD is DOM above this,
+  // and the garden must never wash out.
+  const wash = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, cell * 5);
+  wash.addColorStop(0, 'rgba(255,214,120,0.10)');
+  wash.addColorStop(1, 'rgba(255,214,120,0)');
+  ctx.fillStyle = wash;
+  ctx.fillRect(0, 0, W, H);
 
   // Flash overlay.
   if (feel.flashT > 0 && save.settings.flash) {

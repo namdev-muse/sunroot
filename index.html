@@ -40,18 +40,19 @@
 
 <div id="tool-bar" class="hidden">
   <div class="tool-group" role="group" aria-label="Seed packets">
-    <button id="tool-plant-radish" class="seed-packet radish" type="button" aria-label="Plant radish"><span class="packet-crop">Radish</span><span class="packet-count">×1</span></button>
-    <button id="tool-plant-carrot" class="seed-packet carrot" type="button" aria-label="Plant carrot"><span class="packet-crop">Carrot</span><span class="packet-count">×0</span></button>
-    <button id="tool-plant-pumpkin" class="seed-packet pumpkin" type="button" aria-label="Plant pumpkin"><span class="packet-crop">Pumpkin</span><span class="packet-count">×1</span></button>
+    <button id="tool-plant-radish" class="seed-packet radish" type="button" aria-label="Plant radish"><svg class="packet-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7C11 4 9 3 7 3c1 2 2 3 4 4Z" fill="#4f7038"/><path d="M12 7c1-3 3-4 5-4-1 2-2 3-4 4Z" fill="#7ba05b"/><circle cx="12" cy="15" r="7" fill="#c94f5e"/><path d="M12 22c0 1-1 1-1 0" stroke="#e8b7a0" stroke-width="1.5"/></svg><span class="packet-crop">Radish</span><span class="packet-count">×1</span></button>
+    <button id="tool-plant-carrot" class="seed-packet carrot" type="button" aria-label="Plant carrot"><svg class="packet-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7C10 4 8 3 6 3c1 2 2 3 4 4Z" fill="#4f7038"/><path d="M12 7c2-3 4-4 6-4-1 2-2 3-4 4Z" fill="#7ba05b"/><path d="M8 9h8l-4 12-4-12Z" fill="#e07b39"/></svg><span class="packet-crop">Carrot</span><span class="packet-count">×0</span></button>
+    <button id="tool-plant-pumpkin" class="seed-packet pumpkin" type="button" aria-label="Plant pumpkin"><svg class="packet-icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="15" rx="8" ry="6" fill="#e09a2b"/><path d="M12 9v6M8 10v10M16 10v10" stroke="#9a4a2c" stroke-width="1.2" fill="none"/><path d="M12 9c0-2 1-3 3-4" stroke="#5d3d24" stroke-width="1.8" fill="none"/></svg><span class="packet-crop">Pumpkin</span><span class="packet-count">×1</span></button>
   </div>
-  <button id="tool-water" type="button" aria-label="Water a crop">Water</button>
-  <button id="tool-harvest" type="button" aria-label="Harvest a ripe crop">Harvest</button>
-  <button id="tool-wait" type="button" aria-label="Wait one turn">Wait</button>
+  <button id="tool-water" type="button" aria-label="Water a crop"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C12 2 5 11 5 15a7 7 0 0 0 14 0C19 11 12 2 12 2Z" fill="#6fb7d9"/></svg>Water</button>
+  <button id="tool-harvest" type="button" aria-label="Harvest a ripe crop"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11h16l-2 8H6l-2-8Z" fill="#a87c4a"/><path d="M8 11c0-5 8-5 8 0" stroke="#7a5a3a" stroke-width="2" fill="none"/><circle cx="10" cy="9" r="1.6" fill="#c94f5e"/><circle cx="14" cy="9" r="1.6" fill="#e09a2b"/></svg>Harvest</button>
+  <button id="tool-wait" type="button" aria-label="Wait one turn"><svg class="tool-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#7a6a55" stroke-width="2"/><path d="M12 7v5l3.5 2" stroke="#7a6a55" stroke-width="2" fill="none" stroke-linecap="round"/></svg>Wait</button>
   <div id="tool-readout" class="tool-readout">Pick a tool, then click a plot — or press Enter to act at the cursor.</div>
 </div>
 
 <div id="menu" class="screen">
   <div class="panel">
+    <div class="title-emblem" aria-hidden="true"><svg viewBox="0 0 64 52" width="64" height="52"><g stroke="#d9a441" stroke-width="2" stroke-linecap="round"><line x1="32" y1="1" x2="32" y2="5"/><line x1="32" y1="23" x2="32" y2="27"/><line x1="19" y1="14" x2="23" y2="14"/><line x1="41" y1="14" x2="45" y2="14"/><line x1="23" y1="5" x2="26" y2="8"/><line x1="38" y1="20" x2="41" y2="23"/><line x1="41" y1="5" x2="38" y2="8"/><line x1="26" y1="20" x2="23" y2="23"/></g><circle cx="32" cy="14" r="7" fill="#d9a441"/><path d="M32 27v13" stroke="#4f7038" stroke-width="3" stroke-linecap="round"/><path d="M32 34c-7 0-11-4-11-11 7 0 11 4 11 11Z" fill="#7ba05b"/><path d="M32 34c7 0 11-4 11-11-7 0-11 4-11 11Z" fill="#4f7038"/></svg></div>
     <h1 class="title">SUN<span>ROOT</span></h1>
     <p class="tagline">Tend the terrace. Plant, water, harvest — every crop to its market order before the frost.</p>
     <button id="btn-play" class="primary" type="button">Play</button>
@@ -60,11 +61,12 @@
     <button id="btn-settings" type="button">Settings</button>
     <p id="menu-best" class="note"></p>
     <div class="system-chips">
-      <span class="system-chip" title="Watering a channel waters every fed plot in one turn">💧 Water Flow</span>
-      <span class="system-chip" title="Trees shade their neighbours — shaded crops drink twice as slow, but the scorch cannot wilt them">🌳 Shade</span>
-      <span class="system-chip" title="On its turn the sun wilts every unshaded crop one stage">☀️ Scorch</span>
-      <span class="system-chip" title="When the frost comes, unharvested crops are lost">❄️ Frost</span>
+      <span class="system-chip" title="Watering a channel waters every fed plot in one turn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C12 2 5 11 5 15a7 7 0 0 0 14 0C19 11 12 2 12 2Z" fill="#3a6a8a"/></svg>Water Flow</span>
+      <span class="system-chip" title="Trees shade their neighbours — shaded crops drink twice as slow, but the scorch cannot wilt them"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 5 12h3l-2 5h12l-2-5h3L12 2Z" fill="#4f7038"/><rect x="11" y="17" width="2" height="5" fill="#5d3d24"/></svg>Shade</span>
+      <span class="system-chip" title="On its turn the sun wilts every unshaded crop one stage"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="#d9a441"/><g stroke="#d9a441" stroke-width="2" stroke-linecap="round"><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="5" y1="5" x2="7" y2="7"/><line x1="17" y1="17" x2="19" y2="19"/><line x1="19" y1="5" x2="17" y2="7"/><line x1="7" y1="17" x2="5" y2="19"/></g></svg>Scorch</span>
+      <span class="system-chip" title="When the frost comes, unharvested crops are lost"><svg viewBox="0 0 24 24" aria-hidden="true"><g stroke="#3a6a8a" stroke-width="2" stroke-linecap="round"><line x1="12" y1="2" x2="12" y2="22"/><line x1="4" y1="7" x2="20" y2="17"/><line x1="20" y1="7" x2="4" y2="17"/></g></svg>Frost</span>
     </div>
+    <p class="note menu-foot">A gardener's almanac — 12 plots, one frost, every crop to market.</p>
   </div>
 </div>
 
