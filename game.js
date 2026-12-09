@@ -1,4 +1,4 @@
-// Sunroot v0.5.0 — game shell (Canvas 2D rendering, screens, feel).
+// Sunroot v1.0.0 — game shell (Canvas 2D rendering, screens, feel).
 // Pure sim lives in physics.js; this file owns presentation + input.
 // M4 depth systems live in the world now: channel watering, shade,
 // scorch and frost — all wired into the sim, the HUD, the garden
