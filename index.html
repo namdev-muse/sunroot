@@ -17,6 +17,8 @@
     <div id="hud-orders">Orders 0/1</div>
     <div id="hud-crops">Crops: none planted</div>
     <div id="hud-water">Water: none drinking</div>
+    <div id="hud-frost" class="hidden">Frost in —</div>
+    <div id="hud-scorch" class="hidden">Scorch in —</div>
   </div>
   <div class="hud-center">
     <div id="hud-turns">Turns left 7</div>
@@ -57,9 +59,11 @@
     <button id="btn-howto" type="button">How to Play</button>
     <button id="btn-settings" type="button">Settings</button>
     <p id="menu-best" class="note"></p>
-    <div class="locked-slots">
-      <span class="locked-slot" title="Water runs downhill through channels — coming in M4">? Water Flow</span>
-      <span class="locked-slot" title="The frost takes unharvested crops — coming in M4">? Frost</span>
+    <div class="system-chips">
+      <span class="system-chip" title="Watering a channel waters every fed plot in one turn">💧 Water Flow</span>
+      <span class="system-chip" title="Trees shade their neighbours — shaded crops drink twice as slow, but the scorch cannot wilt them">🌳 Shade</span>
+      <span class="system-chip" title="On its turn the sun wilts every unshaded crop one stage">☀️ Scorch</span>
+      <span class="system-chip" title="When the frost comes, unharvested crops are lost">❄️ Frost</span>
     </div>
   </div>
 </div>
@@ -80,8 +84,8 @@
     <p>A denied tap costs nothing and always names the reason — planting on rock, watering an empty plot, harvesting an unripe crop, planting with no seeds left. There is <strong>no suggested plot</strong>: reading the garden is the skill. Restart is instant — failure is cheap.</p>
     <p>Score rewards clearing, crops harvested, and turns spare. Best score and rank are saved per plot: <strong>S</strong> within 1 turn of par · <strong>A</strong> within 4 · <strong>B</strong> any other clear.</p>
     <p>Keyboard: <strong>1</strong> plant · <strong>2</strong> water · <strong>3</strong> harvest · <strong>Q</strong> change seed · arrows / WASD move the cursor · <strong>Enter</strong> act at the cursor · <strong>Space</strong> wait · <strong>R</strong> restart · <strong>P</strong> pause · <strong>M</strong> mute. Mouse: pick a tool, then click a plot.</p>
-    <h3>Later in the season</h3>
-    <p class="note">Two systems are seeded in the garden and locked for now — <strong>? Water Flow</strong> (water runs downhill through channels and feeds their plots) and <strong>? Frost</strong> (unharvested crops are lost when the frost comes). They arrive in M4.</p>
+    <h3>Water, shade, scorch, frost</h3>
+    <p class="note"><strong>Water flow:</strong> watering a channel cell waters every fed plot in one turn — one turn, many crops. A channel with nothing growing runs dry and costs no turn. <strong>Shade:</strong> plots beside a tree grow half as fast — two watered turns per stage — but the scorch cannot wilt them. <strong>Scorch:</strong> on its turn the sun wilts every unshaded growing crop one stage. <strong>Frost:</strong> when the frost comes, unharvested crops are lost — the HUD counts it down. Droplet pips under each crop show how many watered turns it still owes.</p>
     <button id="btn-howto-back" type="button">Back</button>
   </div>
 </div>

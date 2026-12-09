@@ -1,8 +1,12 @@
-// Sunroot v0.3.0 — game shell (Canvas 2D rendering, screens, feel).
+// Sunroot v0.4.0 — game shell (Canvas 2D rendering, screens, feel).
 // Pure sim lives in physics.js; this file owns presentation + input.
+// M4 depth systems live in the world now: channel watering, shade,
+// scorch and frost — all wired into the sim, the HUD, the garden
+// canvas and the feedback bundle.
 import {
   VERSION, LEVELS, TOTAL_PLOTS, CROPS, CROP_ORDER, levelById,
   startRun, act, solveFromRun, rankFor, ordersDone, parseLevel,
+  channelFlow, shadeAt,
 } from './physics.js';
 
 const SAVE_KEY = 'sunroot-save-v1';
@@ -86,6 +90,7 @@ const sfx = {
   harvest() { tone(784, 0.14, 'triangle', 0.2); tone(1047, 0.18, 'triangle', 0.16, 0.07); },
   denied() { tone(160, 0.16, 'sawtooth', 0.16); },
   wait() { tone(440, 0.07, 'sine', 0.08); },
+  scorch() { tone(392, 0.22, 'sawtooth', 0.14, 0, 196); tone(330, 0.28, 'sawtooth', 0.12, 0.1, 165); },
   restart() { tone(392, 0.1, 'sine', 0.12); tone(523, 0.14, 'sine', 0.12, 0.08); },
   win() { [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.22, 'triangle', 0.2, i * 0.09)); },
   lose() { tone(220, 0.3, 'sawtooth', 0.18); tone(147, 0.4, 'sawtooth', 0.16, 0.12); },
@@ -158,7 +163,7 @@ const feel = {
   // watered flag is consumed by advanceTurn inside the same act, so
   // the visible water state lives here, not on the plot)
   lastWaterPop: '', // text of the last water pop (GROWING / RIPENING) — asserted in render-check
-  fxCounts: { plant: 0, water: 0, harvest: 0, wait: 0, denied: 0, win: 0, fail: 0, late: 0, frost: 0, grow: 0, restart: 0 },
+  fxCounts: { plant: 0, water: 0, harvest: 0, wait: 0, denied: 0, win: 0, fail: 0, late: 0, frost: 0, grow: 0, restart: 0, scorch: 0, channel: 0 },
 };
 let dprCap = 2;
 let fpsLowT = 0;
@@ -200,6 +205,15 @@ function hideToast() {
   $('hud-toast').classList.add('hidden');
   clearTimeout(toast._t);
 }
+// A pop that repeats at the same cell (WAITED six times in a row,
+// GROWING the same crop twice) refreshes the one already there
+// instead of stacking identical text on top of itself.
+function pushPop(x, y, text, color) {
+  const ex = feel.pops.find((p) => p.x === x && p.y === y && p.text === text);
+  if (ex) { ex.t = 0; if (color) ex.color = color; return; }
+  feel.pops.push({ x, y, text, color, t: 0 });
+}
+
 function clearTransient() {
   $('hud-toast').classList.add('hidden');
   clearTimeout(toast._t);
@@ -287,7 +301,7 @@ function restartCurrent() {
   feel.flashColor = '255,255,255';
   feel.flashT = save.settings.flash ? 0.15 : 0;
   feel.flashMax = 0.15;
-  feel.pops.push({ x: state.run.grid.cols / 2, y: state.run.grid.rows / 2, text: 'FRESH GARDEN', t: 0 });
+  pushPop(state.run.grid.cols / 2, state.run.grid.rows / 2, 'FRESH GARDEN');
 }
 
 const FAIL_TITLES = { late: 'Too Late', budget: 'Out of Turns', frost: 'Frost Took Them' };
@@ -317,7 +331,7 @@ function endRun() {
     for (const p of run.plots.values()) {
       if (p.crop) burst(p.x + 0.5, p.y + 0.5, '#e3c878', 6);
     }
-    feel.pops.push({ x: run.grid.cols / 2, y: 0.8, text: '+' + run.score, t: 0 });
+    pushPop(run.grid.cols / 2, 0.8, '+' + run.score);
     setTimeout(() => {
       if (state.phase !== 'playing' || state.run !== run) return;
       state.phase = 'complete';
@@ -403,6 +417,27 @@ function updateHud() {
   $('hud-water').textContent = watered === 0
     ? 'Water: none drinking'
     : `Water: ${watered} crop${watered === 1 ? '' : 's'} drinking`;
+  // Frost + scorch countdowns (M4): the season clock, in the HUD
+  // where the turn budget already lives — hidden while they do not
+  // apply, urgent in the last two turns.
+  const frostEl = $('hud-frost');
+  const frostIn = run.level.frostTurn - run.turn;
+  if (run.level.frostTurn === Infinity) {
+    frostEl.classList.add('hidden');
+  } else {
+    frostEl.classList.remove('hidden');
+    frostEl.textContent = frostIn > 0 ? `Frost in ${frostIn} turn${frostIn === 1 ? '' : 's'}` : 'Frost now';
+    frostEl.classList.toggle('urgent', frostIn <= 2);
+  }
+  const scorchEl = $('hud-scorch');
+  const scorchIn = run.level.scorchTurn - run.turn;
+  if (run.level.scorchTurn === Infinity) {
+    scorchEl.classList.add('hidden');
+  } else {
+    scorchEl.classList.remove('hidden');
+    scorchEl.textContent = scorchIn > 0 ? `Scorch in ${scorchIn} turn${scorchIn === 1 ? '' : 's'}` : 'Scorch now';
+    scorchEl.classList.toggle('urgent', scorchIn <= 2);
+  }
   const left = run.level.budget - run.turn;
   $('hud-turns').textContent = `Turns left ${left}`;
   const fill = $('hud-turns-fill');
@@ -447,6 +482,7 @@ const DENIAL_TEXT = {
   empty: (a) => a.type === 'water' ? 'Nothing grows there to water.' : 'Nothing grows there to harvest.',
   unripe: 'Not ripe yet — water it more.',
   ripe: 'Already ripe — harvest it instead.',
+  dry: 'The channel runs dry — no crop there drinks.',
   'no-order': (a) => {
     const run = state.run;
     const plot = run && run.plots.get(a.x + ',' + a.y);
@@ -472,7 +508,7 @@ function setTool(tool, crop, quiet) {
   $('tool-harvest').classList.toggle('selected', tool === 'harvest');
   const readout = $('tool-readout');
   if (tool === 'plant') readout.textContent = `Planting ${CROPS[state.plantCrop].name} — click a soil plot. Q changes seed.`;
-  else if (tool === 'water') readout.textContent = 'Watering — click a growing crop.';
+  else if (tool === 'water') readout.textContent = 'Watering — click a growing crop, or a channel to water every fed plot.';
   else if (tool === 'harvest') readout.textContent = 'Harvesting — click a ripe crop with a market order.';
   else readout.textContent = 'Pick a tool, then click a plot — or click the picked tool again to act at the cursor.';
   if (!quiet) sfx.tick();
@@ -521,28 +557,44 @@ function tryAct(action) {
     feel.trauma = Math.min(1, feel.trauma + 0.08);
     burst(ev.x + 0.5, ev.y + 0.5, '#6b4a2f', 8);
     burst(ev.x + 0.5, ev.y + 0.5, '#7ba05b', 6);
-    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: 'PLANTED', t: 0 });
+    pushPop(ev.x + 0.5, ev.y, 'PLANTED');
   } else if (ev && ev.type === 'water') {
     // Water feedback varies with the crop's growth, so a long
     // watering run on one pumpkin does not repeat the same cell and
     // text each turn (M2 wart): the pop names the outcome — the crop
     // grows, and when the last water lands it ripens.
     feel.fxCounts.water++;
-    const plot = run.plots.get(ev.x + ',' + ev.y);
-    const stageBefore = plot ? plot.stage - 1 : 0;
-    const ripening = plot ? plot.stage >= CROPS[plot.crop].need : false;
-    sfx.water(Math.max(0, stageBefore));
-    feel.trauma = Math.min(1, feel.trauma + 0.05);
-    // The drinking state is visible for ~1.5s: the soil darkens, a
-    // drop marks the plot, droplets bob above the crop, and the HUD
-    // water line counts it (one entry per cell).
-    feel.wateredFx = feel.wateredFx.filter((f) => !(f.x === ev.x && f.y === ev.y));
-    feel.wateredFx.push({ x: ev.x, y: ev.y, t: 0, life: 1.5 });
-    burst(ev.x + 0.5, ev.y + 0.5, '#6fb7d9', 6 + Math.max(0, stageBefore) * 4);
-    if (ripening) burst(ev.x + 0.5, ev.y + 0.3, '#e3c878', 6);
-    const waterText = ripening ? 'RIPENING' : 'GROWING';
-    feel.lastWaterPop = waterText;
-    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: waterText, color: ripening ? '#b8860b' : '#4f7038', t: 0 });
+    if (ev.channel) {
+      // Channel water (M4): one turn, every fed plot drinks — the
+      // burst lands on each fed plot and the channel names itself.
+      feel.fxCounts.channel++;
+      sfx.water(0);
+      feel.trauma = Math.min(1, feel.trauma + 0.05);
+      for (const f of ev.fed) {
+        feel.wateredFx = feel.wateredFx.filter((w) => !(w.x === f.x && w.y === f.y));
+        feel.wateredFx.push({ x: f.x, y: f.y, t: 0, life: 1.5 });
+        burst(f.x + 0.5, f.y + 0.5, '#6fb7d9', 8);
+      }
+      burst(ev.x + 0.5, ev.y + 0.5, '#6fb7d9', 10);
+      feel.lastWaterPop = 'CHANNEL WATER';
+      pushPop(ev.x + 0.5, ev.y, 'CHANNEL WATER', '#3a6a8a');
+    } else {
+      const plot = run.plots.get(ev.x + ',' + ev.y);
+      const stageBefore = plot ? plot.stage - 1 : 0;
+      const ripening = plot ? plot.stage >= CROPS[plot.crop].need : false;
+      sfx.water(Math.max(0, stageBefore));
+      feel.trauma = Math.min(1, feel.trauma + 0.05);
+      // The drinking state is visible for ~1.5s: the soil darkens, a
+      // drop marks the plot, droplets bob above the crop, and the HUD
+      // water line counts it (one entry per cell).
+      feel.wateredFx = feel.wateredFx.filter((f) => !(f.x === ev.x && f.y === ev.y));
+      feel.wateredFx.push({ x: ev.x, y: ev.y, t: 0, life: 1.5 });
+      burst(ev.x + 0.5, ev.y + 0.5, '#6fb7d9', 6 + Math.max(0, stageBefore) * 4);
+      if (ripening) burst(ev.x + 0.5, ev.y + 0.3, '#e3c878', 6);
+      const waterText = ripening ? 'RIPENING' : 'GROWING';
+      feel.lastWaterPop = waterText;
+      pushPop(ev.x + 0.5, ev.y, waterText, ripening ? '#b8860b' : '#4f7038');
+    }
   } else if (ev && ev.type === 'harvest') {
     feel.fxCounts.harvest++;
     sfx.harvest();
@@ -552,7 +604,7 @@ function tryAct(action) {
     burst(ev.x + 0.5, ev.y + 0.5, '#e3c878', 18);
     burst(ev.x + 0.5, ev.y + 0.5, CROPS[ev.crop].color, 10);
     feel.shockwaves.push({ x: ev.x + 0.5, y: ev.y + 0.5, t: 0, life: 0.5 });
-    feel.pops.push({ x: ev.x + 0.5, y: ev.y, text: '+300', t: 0 });
+    pushPop(ev.x + 0.5, ev.y, '+300');
     // The market board flashes gold: the delivery lands there.
     const board = $('market-board');
     board.classList.add('deliver-flash');
@@ -572,7 +624,7 @@ function tryAct(action) {
         t: 0, life: 0.6 + Math.random() * 0.4, color: '#d9a441', size: 7,
       });
     }
-    feel.pops.push({ x: state.cursor.x + 0.5, y: state.cursor.y, text: 'WAITED', color: '#7a6a55', t: 0 });
+    pushPop(state.cursor.x + 0.5, state.cursor.y, 'WAITED', '#7a6a55');
   }
   // Growth feedback: every crop that grew this turn pops a leaf
   // burst where it stands, so the turn advance reads at a glance.
@@ -583,6 +635,21 @@ function tryAct(action) {
       burst(g.x + 0.5, g.y + 0.5, '#7ba05b', 5);
       feel.growPops.push({ x: g.x + 0.5, y: g.y + 0.5, t: 0 });
     }
+  }
+  // Scorch feedback (M4): the sun wilts unshaded crops on the
+  // scorch turn — a warm flare, a toast, and a WILTED pop on each
+  // scorched cell, so the loss reads in under a second.
+  if (ev && ev.scorched && ev.scorched.length > 0) {
+    feel.fxCounts.scorch++;
+    sfx.scorch();
+    feel.flashColor = '255,190,80';
+    feel.flashT = save.settings.flash ? 0.25 : 0;
+    feel.flashMax = 0.25;
+    for (const sc of ev.scorched) {
+      pushPop(sc.x + 0.5, sc.y, 'WILTED', '#c0653f');
+      burst(sc.x + 0.5, sc.y + 0.5, '#e07b39', 8);
+    }
+    toast(`The scorch wilts ${ev.scorched.length} crop${ev.scorched.length === 1 ? '' : 's'} — shade protects.`);
   }
   updateHud();
   if (run.phase !== 'playing') endRun();
@@ -974,6 +1041,14 @@ function draw(run, dt) {
         ctx.lineTo(x0 + cell * 0.88, y0 + (cell * i) / 4);
         ctx.stroke();
       }
+      // Shade wash (M4): a shaded plot reads cool and still — the
+      // tree's shadow is the reason it drinks twice as slow.
+      if (shadeAt(level, c.x, c.y)) {
+        ctx.fillStyle = 'rgba(58,84,120,0.22)';
+        ctx.beginPath();
+        ctx.roundRect(x0 + 2, y0 + 2, cell - 4, cell - 4, cell * 0.08);
+        ctx.fill();
+      }
       if (drinking) {
         // Water drop mark: this plot drinks this turn.
         ctx.fillStyle = '#6fb7d9';
@@ -1035,6 +1110,24 @@ function draw(run, dt) {
     }
   }
 
+  // Channel-feed highlight (M4): with the water tool picked, the
+  // channel under the cursor (or hover) shows the plots it feeds —
+  // the water's reach, before the turn is spent.
+  if (state.phase === 'playing' && state.tool === 'water') {
+    const focus = state.hover || state.cursor;
+    if (focus) {
+      const focusCell = grid.cells.find((c) => c.x === focus.x && c.y === focus.y);
+      if (focusCell && focusCell.kind === '~') {
+        const fed = channelFlow(level, focus.x, focus.y);
+        ctx.strokeStyle = 'rgba(111,183,217,0.95)';
+        ctx.lineWidth = Math.max(2, cell * 0.05);
+        ctx.strokeRect(px(focus.x) + 3, py(focus.y) + 3, cell - 6, cell - 6);
+        ctx.strokeStyle = 'rgba(111,183,217,0.7)';
+        for (const f of fed) ctx.strokeRect(px(f.x) + 4, py(f.y) + 4, cell - 8, cell - 8);
+      }
+    }
+  }
+
   // Crops.
   for (const p of run.plots.values()) {
     if (!p.crop) continue;
@@ -1055,6 +1148,24 @@ function draw(run, dt) {
         ctx.beginPath();
         ctx.arc(px(p.x + 0.5) + (i === 0 ? -cell * 0.14 : cell * 0.14), py(p.y) - cell * 0.08 + bob, cell * 0.055, 0, Math.PI * 2);
         ctx.fill();
+      }
+    }
+    // Water gauge (M4): one droplet pip per watered turn the crop
+    // still owes — filled as it drinks. A shaded crop owes twice
+    // as many, and a banked shade tick fills one pip.
+    if (p.stage < CROPS[p.crop].need) {
+      const shaded = shadeAt(level, p.x, p.y);
+      const total = shaded ? CROPS[p.crop].need * 2 : CROPS[p.crop].need;
+      const filled = shaded ? p.stage * 2 + (p.shade || 0) : p.stage;
+      const pipR = Math.max(2, cell * 0.05);
+      const gap = pipR * 2 + 2;
+      const startX = px(p.x + 0.5) - ((total - 1) * gap) / 2;
+      const pipY = py(p.y + 1) - cell * 0.08;
+      for (let i = 0; i < total; i++) {
+        ctx.beginPath();
+        ctx.arc(startX + i * gap, pipY, pipR, 0, Math.PI * 2);
+        if (i < filled) { ctx.fillStyle = '#6fb7d9'; ctx.fill(); }
+        else { ctx.strokeStyle = 'rgba(111,183,217,0.9)'; ctx.lineWidth = 1.5; ctx.stroke(); }
       }
     }
   }
@@ -1151,15 +1262,29 @@ function draw(run, dt) {
   ctx.textAlign = 'center';
   for (const pop of feel.pops) {
     ctx.globalAlpha = pop.t < 1.0 ? 1 : Math.max(0, 1 - (pop.t - 1.0) / 0.9);
+    // A long pop ("CHANNEL WATER") must not span the garden and
+    // clip the HUD: scale the font down so it fits ~2.4 cells.
+    let size = Math.max(14, cell * 0.38);
+    ctx.font = `bold ${size}px Georgia, serif`;
+    let w = ctx.measureText(pop.text).width;
+    const maxW = cell * 2.4;
+    if (w > maxW) {
+      size = Math.max(12, size * maxW / w);
+      ctx.font = `bold ${size}px Georgia, serif`;
+      w = ctx.measureText(pop.text).width;
+    }
+    // Clamp the pop inside the canvas: a pop on an edge cell must
+    // not run off the garden and under the HUD pills.
+    const cx = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, px(pop.x)));
     // Cream fill, dark outline: the words must read over sky,
     // hill and soil alike (live M3 playtest note — the pops were
     // easy to miss; a dark fill on dark soil reads as a hollow
     // ghost, and green-on-green vanishes entirely).
     ctx.lineWidth = Math.max(4, cell * 0.08);
     ctx.strokeStyle = pop.color || '#9a4a2c';
-    ctx.strokeText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
+    ctx.strokeText(pop.text, cx, py(pop.y) - pop.t * 30);
     ctx.fillStyle = '#f7efdd';
-    ctx.fillText(pop.text, px(pop.x), py(pop.y) - pop.t * 30);
+    ctx.fillText(pop.text, cx, py(pop.y) - pop.t * 30);
   }
   ctx.globalAlpha = 1;
   ctx.restore();
@@ -1249,13 +1374,14 @@ function frame(now) {
     draw(state.run, dt);
   } else if (state.phase === 'menu' || state.phase === 'plots' || state.phase === 'howto' || state.phase === 'settings') {
     // Live attract demo: the solver tends each plot behind the menu,
-    // cycling 1 -> 2 -> 3. Each step solves from the CURRENT state,
-    // so the demo keeps moving through distinct states.
+    // cycling 1 -> 2 -> 3 — capped at 3, because a late-plot solve
+    // (L12) would freeze the menu for seconds. Each step solves from
+    // the CURRENT state, so the demo keeps moving through distinct states.
     if (!state.demoRun) { state.demoRun = startRun(state.demoPlot); state.demoTimer = 0.8; }
     state.demoTimer -= rawDt;
     if (state.demoTimer <= 0) {
       if (state.demoRun.phase === 'won' || state.demoRun.phase === 'lost') {
-        state.demoPlot = state.demoPlot >= LEVELS.length ? 1 : state.demoPlot + 1;
+        state.demoPlot = state.demoPlot >= 3 ? 1 : state.demoPlot + 1;
         state.demoRun = startRun(state.demoPlot);
         state.demoTimer = 1.1;
       } else {
@@ -1264,7 +1390,7 @@ function frame(now) {
           act(state.demoRun, sol.path[0]);
           state.demoTimer = 0.8;
         } else {
-          state.demoPlot = state.demoPlot >= LEVELS.length ? 1 : state.demoPlot + 1;
+          state.demoPlot = state.demoPlot >= 3 ? 1 : state.demoPlot + 1;
           state.demoRun = startRun(state.demoPlot);
           state.demoTimer = 1.1;
         }
@@ -1297,12 +1423,17 @@ function info() {
     ordersDone: ordersDone(run),
     plotId: run.level.id,
     phase: run.phase,
+    frostTurn: run.level.frostTurn,
+    scorchTurn: run.level.scorchTurn,
+    frostIn: run.level.frostTurn - run.turn,
+    scorchIn: run.level.scorchTurn - run.turn,
+    channels: run.grid.cells.filter((c) => c.kind === '~').map((c) => ({ x: c.x, y: c.y, fed: channelFlow(run.level, c.x, c.y) })),
     cursor: { ...state.cursor },
     cursorScreen: {
       x: (layout.ox + (state.cursor.x + 0.5) * layout.cell) / layout.dpr,
       y: (layout.oy + (state.cursor.y + 0.5) * layout.cell) / layout.dpr,
     },
-    plots: [...run.plots.values()].map((p) => ({ x: p.x, y: p.y, crop: p.crop, stage: p.stage, watered: p.watered })),
+    plots: [...run.plots.values()].map((p) => ({ x: p.x, y: p.y, crop: p.crop, stage: p.stage, watered: p.watered, shade: shadeAt(run.level, p.x, p.y), shadeTicks: p.shade || 0 })),
     seeds: { ...run.seeds },
     orders: run.orders.map((o) => ({ crop: o.crop, deadline: o.deadline, dueIn: o.deadline - run.turn, done: o.done })),
     deniedReason: run.deniedReason,
